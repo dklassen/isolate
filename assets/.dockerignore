@@ -1,4 +1,4 @@
-# The build context is assets/ (see images:build in Taskfile.yml), which also
+# The build context is assets/ (see images:build in dev.yaml), which also
 # holds the host config directories mounted at run time -- including
 # claude's OAuth session (agents/claude/config/home/.credentials.json) and
 # real secrets (env/secrets.env). The Containerfile never COPYs them, but

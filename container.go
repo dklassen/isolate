@@ -20,7 +20,7 @@ const (
 	// address, to this file; `dns list` prints only the domain.
 	dnsResolverPrefix = "/etc/resolver/containerization."
 	// Derived from version (main.go) so bumping the release means editing one
-	// place; the Taskfile's IMAGE_REF still needs to be kept in sync (its
+	// place; dev.yaml's ISOLATE_IMAGE_REF still needs to be kept in sync (its
 	// comment tracks this).
 	imageRef = "isolate-agents:" + version
 )
@@ -138,20 +138,13 @@ func (r appleRuntime) checkImage(ctx context.Context, ref string) error {
 	if imageListContains(string(out), ref) {
 		return nil
 	}
-	return fmt.Errorf("image %q %w; build it first with: go tool task images:build", ref, errNotFound)
+	return fmt.Errorf("image %q %w", ref, errNotFound)
 }
 
 func (r appleRuntime) checkHostAlias(alias, ip string) error {
 	resolver, err := os.ReadFile(r.resolverPrefix + alias)
 	if errors.Is(err, fs.ErrNotExist) {
-		return fmt.Errorf(
-			"DNS domain %q is %w with 'container'.\n"+
-				"This is needed so containers can reach the host. Run once, and again after\n"+
-				"any reboot since the packet filter rule doesn't survive a restart:\n\n"+
-				"    go tool task system:dns    (from the isolate repo)\n"+
-				"    sudo container system dns create %s --localhost %s",
-			alias, errNotRegistered, alias, ip,
-		)
+		return fmt.Errorf("DNS domain %q is %w with 'container'", alias, errNotRegistered)
 	}
 	if err != nil {
 		return fmt.Errorf("reading DNS domain %q: %w", alias, err)
@@ -159,12 +152,7 @@ func (r appleRuntime) checkHostAlias(alias, ip string) error {
 	// The firewall allows only ip, so an alias registered with any other
 	// address would leave the host unreachable.
 	if got := resolverLocalhost(string(resolver)); got != ip {
-		return fmt.Errorf(
-			"DNS domain %q %w: registered with --localhost %q, want %q. Re-register it:\n\n"+
-				"    sudo container system dns delete %s\n"+
-				"    go tool task system:dns    (from the isolate repo)",
-			alias, errWrongHostAliasIP, got, ip, alias,
-		)
+		return fmt.Errorf("DNS domain %q %w: registered with --localhost %q, want %q", alias, errWrongHostAliasIP, got, ip)
 	}
 	return nil
 }
@@ -177,7 +165,7 @@ func (r appleRuntime) checkNetwork(ctx context.Context, network string) error {
 	if networkListContains(string(out), network) {
 		return nil
 	}
-	return fmt.Errorf("container network %q %w; create it once with: go tool task system:network", network, errNotFound)
+	return fmt.Errorf("container network %q %w", network, errNotFound)
 }
 
 // resolverLocalhost returns the address from the "options localhost:<ip>"
