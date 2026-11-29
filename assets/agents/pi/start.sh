@@ -20,7 +20,7 @@ if ! exts=$(jq -re '(.isolate.agent | strings) as $agent | .dependencies | keys[
 fi
 for ext in $exts; do
   if [ ! -d "$dir/node_modules/$ext" ]; then
-    echo "pi/start.sh: error: extension $ext is in package.json but not installed at $dir/node_modules/$ext; rebuild the image with: task build" >&2
+    echo "pi/start.sh: error: extension $ext is in package.json but not installed at $dir/node_modules/$ext; rebuild the image with: dev build" >&2
     exit 1
   fi
   set -- -e "$dir/node_modules/$ext" "$@"

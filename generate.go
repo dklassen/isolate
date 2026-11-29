@@ -13,7 +13,7 @@ import (
 )
 
 // ulogdConfPath is relative to the repo root, where go generate and the
-// Taskfile run.
+// dev.yaml commands run.
 const ulogdConfPath = "assets/ulogd.conf"
 
 //go:embed assets/ulogd.conf.tmpl

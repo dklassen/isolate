@@ -15,24 +15,28 @@ Runs an AI coding agent ([Claude Code](https://www.npmjs.com/package/@anthropic-
 
 - macOS on Apple silicon
 - [Apple `container`](https://github.com/apple/container) (tested with 1.5.0)
-- Go (version per [go.mod](go.mod)); [Task](https://taskfile.dev) and golangci-lint come in as `go tool`s
+- [`dev`](https://github.com/pseudomuto/dev), with its shell setup (`eval "$(dev shell-init)"`) in
+  your rc file: it puts the Go that `dev up` installs on `PATH`. Run `dev` commands from the repo
+  root; dev doesn't look for `dev.yaml` in parent directories.
 - Network access at image build time
 
-One-time setup: create the host-only network that runs use by default, then, again after each
-reboot, start `container` and register `host.container.internal` so containers can reach the
-host (prompts for sudo).
+`dev up` installs Go (version per [dev.yaml](dev.yaml), matching [go.mod](go.mod); golangci-lint
+comes in as a `go tool`), starts `container`, registers `host.container.internal` so containers can
+reach the host (prompts for sudo), and creates the host-only network that runs use by default.
+Rerun it after each reboot, since the host alias doesn't survive one. `dev down` undoes the alias
+and the network.
 
 ```bash
-go tool task dev:up
+dev up
 ```
 
 ## Usage
 
 ```bash
-go tool task compile                  # build bin/isolate
-go tool task build                    # build bin/isolate and the isolate-agents image
-go tool task run -- <folder>          # run pi, network isolated to host Ollama service
-go tool task run:claude -- <folder>   # run Claude Code, with internet
+dev compile                  # build bin/isolate
+dev build                    # build bin/isolate and the isolate-agents image
+dev run <folder>             # run pi, network isolated to host Ollama service
+dev run:claude <folder>      # run Claude Code, with internet
 ```
 
 ```bash
@@ -56,7 +60,7 @@ isolate run <folder> [--profile <file>] [--agent pi|claude] [--model <model>]
 | `--memory`       | VM memory limit, default `4g`; `--memory=` for none                               |
 
 The folder is created if missing; if it contains a `go.mod`, dependencies are downloaded first.
-`go tool task run` fills in the checked-in config paths, keeps firewall logs under
+`dev run` fills in the checked-in config paths, keeps firewall logs under
 `${XDG_DATA_HOME:-~/.local/share}/isolate/firewall`, and passes no secrets. `run:claude` also
 passes `assets/env/secrets.env` if present (template:
 [secrets.env.example](assets/env/secrets.env.example)).
@@ -80,7 +84,7 @@ flag names, and relative paths are relative to the profile file:
 ```
 
 ```bash
-go tool task run:profile PROFILE=ablated -- <folder>   # assets/profiles/ablated.json
+dev run:profile ablated -- <folder>   # assets/profiles/ablated.json
 ```
 
 A model named in `model` must also be listed in that config's `agent/models.json` (pi).
@@ -93,12 +97,12 @@ A model named in `model` must also be listed in that config's `agent/models.json
 | `host`   | Any port on the host; no internet (`--internal` host-only network)              |
 | `open`   | Internet and host (container's default network)                                 |
 
-`ollama` and `host` use the host-only network from `go tool task system:network`. In `ollama`
+`ollama` and `host` use the host-only network that `dev up` creates. In `ollama`
 mode, the entrypoint installs an iptables egress allowlist as root, then starts the agent as the
 unprivileged `agent` user (see [Agent user](#agent-user)), so it can't lift it. If the firewall
 can't be installed, the run stops. Nothing that needs the internet works in this mode: `go mod
-download`, `gh`, web-search extensions. Pass `--network open` to allow it; `go tool task
-run:claude` does, since Claude Code needs Anthropic's API.
+download`, `gh`, web-search extensions. Pass `--network open` to allow it; `dev run:claude`
+does, since Claude Code needs Anthropic's API.
 
 The firewall sends dropped packets (rate-limited to 10/s) through NFLOG to `ulogd`, not the kernel
 log, which writes them one JSON object per line to `/var/log/isolate/firewall.json`. Pass
@@ -143,18 +147,23 @@ The agent can use a model server on the host, such as Ollama at
 ## Versions
 
 - Agent packages are pinned in `assets/agents/<agent>/package.json` and its lockfile; in-container
-  self-updates are disabled. Manage them with `go tool task agents:outdated`,
-  `go tool task agents:bump`, and `go tool task agents:bump:all`, then `go tool task build`.
+  self-updates are disabled. Manage them with `dev agents:outdated`,
+  `dev agents:bump <agent> [--pkg <pkg>] [--version <version>]`, and `dev agents:bump:all <agent>`,
+  then `dev build`.
 - The binary only runs the image tagged with its own version. To release, bump `version` in
-  [main.go](main.go) and `IMAGE_REF` in [Taskfile.yml](Taskfile.yml) together.
+  [main.go](main.go) and `ISOLATE_IMAGE_REF` in [dev.yaml](dev.yaml) together.
 
 ## Development
 
 ```bash
-go tool task test   # go test
-go tool task lint   # golangci-lint
-go tool task fmt    # gofumpt + goimports
+dev test   # go test
+dev lint   # golangci-lint
+dev fmt    # gofumpt + goimports
 ```
+
+Run `go mod tidy` in a clean checkout (e.g. a `git worktree`): agents write scratch Go packages
+under the gitignored `assets/agents/claude/config/home`, and tidy would add their imports to
+`go.mod`.
 
 CI ([.github/workflows/ci.yml](.github/workflows/ci.yml)) runs on every push: `go mod tidy -diff`, a
 `go generate` drift check, lint, `go test -race`, and govulncheck.

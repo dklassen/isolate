@@ -1,0 +1,241 @@
+name: isolate
+
+# dev exports these into your shell inside the repo, hence the prefix.
+env:
+  ISOLATE_BIN: bin/isolate
+  # Keep in sync with version in main.go (imageRef derives it)
+  ISOLATE_IMAGE_REF: isolate-agents:0.1.0
+  # Keep in sync with hostAlias and hostAliasIP in container.go
+  ISOLATE_HOST_ALIAS: host.container.internal
+  ISOLATE_HOST_ALIAS_IP: 203.0.113.113
+  # Keep in sync with hostOnlyNetwork in network.go
+  ISOLATE_HOST_ONLY_NETWORK: isolate-host-only
+
+# `dev up` sets up the environment (rerun after every reboot: the host alias
+# doesn't survive one); `dev down` undoes it, last dep first. go.mod's
+# packages are downloaded by dev itself.
+deps:
+  # Keep in sync with the go directive in go.mod
+  go: 1.27.3
+  custom:
+    - name: container system is running
+      met: container system status >/dev/null 2>&1
+      meet: container system start
+
+    - name: host alias is registered (needs sudo)
+      # dns list prints only the domain; the --localhost address is in the
+      # resolver file dns create writes (dnsResolverPrefix in container.go).
+      met: grep -qx "options localhost:$ISOLATE_HOST_ALIAS_IP" "/etc/resolver/containerization.$ISOLATE_HOST_ALIAS"
+      meet: |
+        if [ -e "/etc/resolver/containerization.$ISOLATE_HOST_ALIAS" ]; then
+          echo "$ISOLATE_HOST_ALIAS is registered without --localhost $ISOLATE_HOST_ALIAS_IP; re-registering"
+          sudo container system dns delete "$ISOLATE_HOST_ALIAS"
+        fi
+        sudo container system dns create "$ISOLATE_HOST_ALIAS" --localhost "$ISOLATE_HOST_ALIAS_IP"
+      down: |
+        if [ -e "/etc/resolver/containerization.$ISOLATE_HOST_ALIAS" ]; then
+          sudo container system dns delete "$ISOLATE_HOST_ALIAS"
+        fi
+
+    - name: host-only network exists (used by --network host and ollama)
+      met: container network list -q | grep -qx "$ISOLATE_HOST_ONLY_NETWORK"
+      meet: container network create --internal "$ISOLATE_HOST_ONLY_NETWORK"
+      down: |
+        if container network list -q | grep -qx "$ISOLATE_HOST_ONLY_NETWORK"; then
+          container network delete "$ISOLATE_HOST_ONLY_NETWORK"
+        fi
+
+commands:
+  build:
+    desc: Compile the isolate binary, then clean and rebuild the container image
+    depends: [compile, images:rebuild]
+
+  compile:
+    desc: Compile the isolate binary
+    run: go build -o "$ISOLATE_BIN" .
+
+  # `.` rather than `./...`: claude writes scratch .go files under the
+  # gitignored assets/agents/claude/config/home, which `./...` would load.
+  test:
+    desc: Run the test suite
+    run: go test -cover . "$@"
+
+  fmt:
+    desc: Format the codebase with the formatters golangci-lint enforces
+    run: go tool golangci-lint fmt .
+
+  lint:
+    desc: Run golangci-lint on the codebase
+    run: go tool golangci-lint run .
+
+  run:
+    desc: "Run isolate with the pi agent (usage: dev run <folder> [isolate flags])"
+    # No secrets file: offline, the agent can't use its tokens, only leak
+    # them to the host services it can still reach.
+    depends: [system:check, bin:check]
+    run: |
+      firewall_log="${XDG_DATA_HOME:-$HOME/.local/share}/isolate/firewall"
+      mkdir -p "$firewall_log"
+      exec "./$ISOLATE_BIN" run --agent pi --config assets/agents/pi/config --firewall-log "$firewall_log" "$@"
+
+  run:claude:
+    desc: "Run isolate with the Claude Code agent, using assets/agents/claude/config for config (usage: dev run:claude <folder> [isolate flags])"
+    # No secrets:check dep: claude authenticates via an interactive /login at
+    # startup persisted into the mounted --config directory, not via the
+    # secrets file -- it's passed only when it happens to exist, e.g. for
+    # GH_TOKEN. --network open: Claude Code needs Anthropic's API.
+    depends: [system:check, bin:check]
+    run: |
+      config_file=assets/agents/claude/config/claude.json
+      secrets_file=assets/env/secrets.env
+      if [ ! -f "$config_file" ]; then
+        echo "$config_file is missing. Copy $config_file.example to $config_file to bootstrap it." >&2
+        exit 1
+      fi
+      set -- --config assets/agents/claude/config/home --config-file "$config_file" "$@"
+      if [ -f "$secrets_file" ]; then
+        set -- --secrets-file "$secrets_file" "$@"
+      fi
+      exec "./$ISOLATE_BIN" run --agent claude --network open "$@"
+
+  run:profile:
+    desc: "Run isolate with a profile from assets/profiles (usage: dev run:profile <profile> -- <folder> [isolate flags])"
+    # No secrets file unless the profile lists one: profiles are for runs
+    # that should see less, not more.
+    depends: [system:check, bin:check]
+    args:
+      - name: profile
+        desc: Name of a file in assets/profiles, without .json
+    run: |
+      file="assets/profiles/$PROFILE.json"
+      if [ ! -f "$file" ]; then
+        echo "$file is missing; the profile must name a file in assets/profiles, without .json" >&2
+        exit 1
+      fi
+      exec "./$ISOLATE_BIN" run --profile "$file" "$@"
+
+  agents:bump:
+    desc: "Pin a package in an agent's package.json and re-resolve its lockfile; adds it if absent"
+    depends: [images:check]
+    args:
+      - name: agent
+        desc: One of the directories under assets/agents
+    flags:
+      pkg: { desc: "Package to pin (default: the agent itself)" }
+      version: { default: latest, desc: Version to pin }
+    run: |
+      if [ ! -f "assets/agents/$AGENT/package.json" ]; then
+        echo "assets/agents/$AGENT/package.json is missing; the agent must be one of the directories under assets/agents" >&2
+        exit 1
+      fi
+      # "isolate.agent" names the agent package itself; every other
+      # dependency is an add-on (pi extensions, loaded by start.sh).
+      container run --rm -v "$PWD/assets/agents/$AGENT:/agent" -w /agent \
+        -e AGENT="$AGENT" -e PKG="${PKG:-}" -e VERSION="$VERSION" \
+        --entrypoint sh "$ISOLATE_IMAGE_REF" -c '
+          set -e
+          pkg="$PKG"
+          [ -n "$pkg" ] || pkg=$(node -p "require(\"./package.json\").isolate.agent")
+          npm install --package-lock-only --save-exact --ignore-scripts --no-audit --no-fund "$pkg@$VERSION"
+          echo "$AGENT: $pkg pinned to $(npm pkg get "dependencies.$pkg" | tr -d \")"
+        '
+
+  agents:bump:all:
+    desc: "Pin every package in an agent's package.json to its latest release and re-resolve its lockfile"
+    depends: [images:check]
+    args:
+      - name: agent
+        desc: One of the directories under assets/agents
+    # One npm install, so the agent and its add-ons resolve as a single
+    # tree: an add-on that needs the new agent version can't fail on
+    # install order. All-or-nothing -- if any package's peer ranges
+    # conflict, npm fails with ERESOLVE and nothing changes; hold that one
+    # back by bumping the rest individually with agents:bump.
+    run: |
+      if [ ! -f "assets/agents/$AGENT/package.json" ]; then
+        echo "assets/agents/$AGENT/package.json is missing; the agent must be one of the directories under assets/agents" >&2
+        exit 1
+      fi
+      container run --rm -v "$PWD/assets/agents/$AGENT:/agent" -w /agent \
+        -e AGENT="$AGENT" \
+        --entrypoint sh "$ISOLATE_IMAGE_REF" -c '
+          set -e
+          specs=$(node -p "Object.keys(require(\"./package.json\").dependencies).map((name) => name + \"@latest\").join(\" \")")
+          npm install --package-lock-only --save-exact --ignore-scripts --no-audit --no-fund $specs
+          node -p "Object.entries(require(\"./package.json\").dependencies).map(([name, version]) => process.env.AGENT + \": \" + name + \" pinned to \" + version).join(\"\\n\")"
+        '
+
+  agents:outdated:
+    desc: Compare every package pinned in each agent's package.json against its latest release
+    depends: [images:check]
+    run: |
+      container run --rm -v "$PWD/assets/agents:/agents:ro" --entrypoint sh "$ISOLATE_IMAGE_REF" -c '
+        set -e
+        for dir in /agents/*/; do
+          [ -f "$dir/package.json" ] || continue
+          cd "$dir"
+          for pkg in $(node -p "Object.keys(require(\"./package.json\").dependencies).join(\" \")"); do
+            pinned=$(node -p "require(\"./package.json\").dependencies[\"$pkg\"]")
+            latest=$(npm view "$pkg" version)
+            if [ "$pinned" = "$latest" ]; then
+              echo "$(basename "$dir"): $pkg $pinned (latest)"
+            else
+              published=$(npm view "$pkg@$latest" | grep -o "published .*" | sed "s/ by .*//")
+              echo "$(basename "$dir"): $pkg $pinned -> $latest ($published)"
+            fi
+          done
+        done
+      '
+
+  images:rebuild:
+    desc: Clean and rebuild the container image
+    # images:clean needs the container system already up.
+    depends: [system:check, images:clean, images:build]
+
+  images:clean:
+    desc: Delete the built isolate-agents image, if present (forces a rebuild)
+    # Non-fatal: build chains clean -> build, and a fresh clone has no image
+    # to delete, which would otherwise abort the build.
+    run: container image delete -f "$ISOLATE_IMAGE_REF" || true
+
+  images:build:
+    desc: Build the isolate-agents image
+    run:
+      - go generate .
+      - container build -f assets/Containerfile -t "$ISOLATE_IMAGE_REF" assets
+
+  images:check:
+    desc: Verify the isolate-agents image has been built
+    # agents:* run npm inside the built image (rather than a separate Node
+    # image) so the host needs no Node and npm matches what the image ships.
+    depends: [system:check]
+    run: |
+      if ! container image inspect "$ISOLATE_IMAGE_REF" >/dev/null 2>&1; then
+        echo "$ISOLATE_IMAGE_REF is missing. Build it first with: dev images:build" >&2
+        exit 1
+      fi
+
+  bin:check:
+    desc: Verify the isolate binary has been compiled
+    run: |
+      if [ ! -f "$ISOLATE_BIN" ]; then
+        echo "$ISOLATE_BIN is missing. Build it first with: dev build" >&2
+        exit 1
+      fi
+
+  secrets:check:
+    desc: Verify assets/env/secrets.env exists (GH_TOKEN, etc.)
+    run: |
+      if [ ! -f assets/env/secrets.env ]; then
+        echo "assets/env/secrets.env is missing. Copy assets/env/secrets.env.example to assets/env/secrets.env and fill in real values (see README)." >&2
+        exit 1
+      fi
+
+  system:check:
+    desc: Check apple container system status; start it if it's down
+    run: |
+      if ! container system status; then
+        echo "container system is not running -- starting it..."
+        container system start
+        container system status
+      fi

@@ -8,7 +8,7 @@ import (
 )
 
 const (
-	// hostOnlyNetwork is created once by `go tool task system:network`.
+	// hostOnlyNetwork is created once by `dev up`.
 	hostOnlyNetwork = "isolate-host-only"
 	ollamaPort      = 11434
 	// firewallLogDir is where entrypoint.sh's ulogd writes the packets the
