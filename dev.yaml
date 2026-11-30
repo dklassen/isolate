@@ -25,7 +25,9 @@ deps:
     - name: host alias is registered (needs sudo)
       # dns list prints only the domain; the --localhost address is in the
       # resolver file dns create writes (dnsResolverPrefix in container.go).
-      met: grep -qx "options localhost:$ISOLATE_HOST_ALIAS_IP" "/etc/resolver/containerization.$ISOLATE_HOST_ALIAS"
+      met: |
+        f="/etc/resolver/containerization.$ISOLATE_HOST_ALIAS"
+        [ -e "$f" ] && grep -qx "options localhost:$ISOLATE_HOST_ALIAS_IP" "$f"
       meet: |
         if [ -e "/etc/resolver/containerization.$ISOLATE_HOST_ALIAS" ]; then
           echo "$ISOLATE_HOST_ALIAS is registered without --localhost $ISOLATE_HOST_ALIAS_IP; re-registering"
