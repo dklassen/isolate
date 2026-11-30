@@ -1,7 +1,6 @@
 #!/bin/sh
 set -e
 
-# Pinned by `task agents:bump`; skip the new-release check.
 export PI_SKIP_VERSION_CHECK=1
 
 # Extensions are the dependencies in this directory's package.json other than

@@ -4,6 +4,6 @@
     "agent": "@anthropic-ai/claude-code"
   },
   "dependencies": {
-    "@anthropic-ai/claude-code": "2.1.280"
+    "@anthropic-ai/claude-code": "2.1.332"
   }
 }

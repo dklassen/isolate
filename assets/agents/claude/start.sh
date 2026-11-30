@@ -10,7 +10,6 @@ if [ ! -f "$HOME/.claude/.credentials.json" ] && [ -z "$ANTHROPIC_API_KEY" ] && 
   echo "claude/start.sh: no claude credentials found in the mounted --config directory -- run '/login' once claude starts" >&2
 fi
 
-# Updates would be lost with the container; bump via `task agents:bump`.
 export DISABLE_AUTOUPDATER=1
 
 exec claude "$@"
