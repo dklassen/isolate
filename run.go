@@ -13,6 +13,7 @@ import (
 
 	"github.com/dklassen/isolate/internal/container"
 	"github.com/dklassen/isolate/internal/network"
+	"github.com/dklassen/isolate/internal/planner"
 )
 
 // runFlags bundles the `isolate run` CLI.
@@ -66,6 +67,58 @@ func newRunFlags(fs *pflag.FlagSet) *runFlags {
 	return rf
 }
 
+// buildRequest converts the runFlags pointer bundle into a planner.RunRequest:
+// it dereferences the pointers as-is (the profile has not been applied
+// yet, so these are the command-line values), captures which flags were
+// set explicitly via fs.Visit, and injects TTY from stdinIsTTY.
+//
+// --secrets-file is an array flag: Visit reports it as set once, and the
+// whole CLI array replaces profile values later, so Set.SecretsFiles is
+// the only distinction that matters.
+func buildRequest(rf *runFlags, folder string, agentArgs []string) (planner.RunRequest, error) { //nolint:unparam // the error is always nil today; the RFC-1 interface reserves it for request validation a later RFC may add
+	var set planner.RunRequestSet
+	rf.fs.Visit(func(f *pflag.Flag) {
+		switch f.Name {
+		case flagProfile:
+			set.ProfilePath = true
+		case flagAgent:
+			set.Agent = true
+		case flagModel:
+			set.Model = true
+		case flagNetwork:
+			set.Network = true
+		case flagConfig:
+			set.Config = true
+		case flagConfigFile:
+			set.ConfigFile = true
+		case flagSessions:
+			set.Sessions = true
+		case flagFirewallLog:
+			set.FirewallLog = true
+		case flagSecretsFile:
+			set.SecretsFiles = true
+		case flagMemory:
+			set.Memory = true
+		}
+	})
+	return planner.RunRequest{
+		ProfilePath:  *rf.profile,
+		Folder:       folder,
+		Agent:        *rf.agent,
+		Model:        *rf.model,
+		Network:      *rf.network,
+		Config:       *rf.config,
+		ConfigFile:   *rf.configFile,
+		Sessions:     *rf.sessions,
+		FirewallLog:  *rf.firewallLog,
+		SecretsFiles: *rf.secretsFiles,
+		Memory:       *rf.memory,
+		TTY:          stdinIsTTY(),
+		AgentArgs:    agentArgs,
+		Set:          set,
+	}, nil
+}
+
 func newRunCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "run <folder> [flags] [-- <agent args>...]",
@@ -103,20 +156,20 @@ func runCmd(rf *runFlags, folder string, agentArgs []string) {
 
 	req, err := buildRequest(rf, folder, agentArgs)
 	must(err)
-	pl, err := Planner{}.Plan(req)
+	pl, err := planner.Planner{}.Plan(req)
 	must(err)
 
-	var runtime container.Runtime = container.NewAppleRuntime(pl.containerBin)
-	must(runtime.Check(ctx, pl.spec))
+	runtime := container.NewAppleRuntime(pl.ContainerBin)
+	must(runtime.Check(ctx, pl.Spec))
 
 	fmt.Println("--- Container Sandbox Active ---")
-	fmt.Printf("Isolating to: %s\n", pl.absTarget)
-	fmt.Printf("Network: %s\n", pl.network)
-	if pl.runLogDir != "" {
-		fmt.Printf("Firewall log: %s\n", pl.runLogDir)
+	fmt.Printf("Isolating to: %s\n", pl.AbsTarget)
+	fmt.Printf("Network: %s\n", pl.Network)
+	if pl.RunLogDir != "" {
+		fmt.Printf("Firewall log: %s\n", pl.RunLogDir)
 	}
 
-	runErr := runtime.Run(ctx, pl.spec)
+	runErr := runtime.Run(ctx, pl.Spec)
 
 	if exitErr, ok := errors.AsType[*exec.ExitError](runErr); ok {
 		os.Exit(exitErr.ExitCode())

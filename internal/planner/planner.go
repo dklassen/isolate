@@ -1,4 +1,5 @@
-package main
+// Package planner resolves a RunRequest into the container spec to run.
+package planner
 
 import (
 	"bytes"
@@ -14,8 +15,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/spf13/pflag"
-
 	"github.com/dklassen/isolate/internal/agent"
 	"github.com/dklassen/isolate/internal/container"
 	"github.com/dklassen/isolate/internal/network"
@@ -30,6 +29,16 @@ var (
 	// installed; must(err) prints this verbatim, matching the fatalf
 	// wording the pre-planner pipeline used.
 	errNoContainerBin = errors.New("cannot find 'container' in PATH")
+)
+
+// The flags whose names appear in path errors. They mirror the run flags
+// registered in main; they are duplicated here (rather than imported) so
+// the planner does not depend on the CLI glue.
+const (
+	flagConfig      = "config"
+	flagConfigFile  = "config-file"
+	flagSessions    = "sessions"
+	flagFirewallLog = "firewall-log"
 )
 
 // RunRequest is the resolved intent of one `isolate run` invocation:
@@ -136,58 +145,6 @@ type RunRequestSet struct {
 	Memory bool
 }
 
-// buildRequest converts the runFlags pointer bundle into a RunRequest:
-// it dereferences the pointers as-is (the profile has not been applied
-// yet, so these are the command-line values), captures which flags were
-// set explicitly via fs.Visit, and injects TTY from stdinIsTTY.
-//
-// --secrets-file is an array flag: Visit reports it as set once, and the
-// whole CLI array replaces profile values later, so Set.SecretsFiles is
-// the only distinction that matters.
-func buildRequest(rf *runFlags, folder string, agentArgs []string) (RunRequest, error) { //nolint:unparam // the error is always nil today; the RFC-1 interface reserves it for request validation a later RFC may add
-	var set RunRequestSet
-	rf.fs.Visit(func(f *pflag.Flag) {
-		switch f.Name {
-		case flagProfile:
-			set.ProfilePath = true
-		case flagAgent:
-			set.Agent = true
-		case flagModel:
-			set.Model = true
-		case flagNetwork:
-			set.Network = true
-		case flagConfig:
-			set.Config = true
-		case flagConfigFile:
-			set.ConfigFile = true
-		case flagSessions:
-			set.Sessions = true
-		case flagFirewallLog:
-			set.FirewallLog = true
-		case flagSecretsFile:
-			set.SecretsFiles = true
-		case flagMemory:
-			set.Memory = true
-		}
-	})
-	return RunRequest{
-		ProfilePath:  *rf.profile,
-		Folder:       folder,
-		Agent:        *rf.agent,
-		Model:        *rf.model,
-		Network:      *rf.network,
-		Config:       *rf.config,
-		ConfigFile:   *rf.configFile,
-		Sessions:     *rf.sessions,
-		FirewallLog:  *rf.firewallLog,
-		SecretsFiles: *rf.secretsFiles,
-		Memory:       *rf.memory,
-		TTY:          stdinIsTTY(),
-		AgentArgs:    agentArgs,
-		Set:          set,
-	}, nil
-}
-
 // Planner resolves a RunRequest into the container spec to run. It owns:
 // agent lookup, all path validation and creation, firewall-log dir naming,
 // and network-mode spec mutation. It returns errors; the caller decides
@@ -213,36 +170,42 @@ func (p Planner) now() time.Time {
 	return time.Now()
 }
 
-// planned is what Plan hands back: the container spec to run, plus the
+// Planned is what Plan hands back: the container spec to run, plus the
 // planning artifacts its caller still needs — the resolved container
 // binary (so it is not LookPath'd twice), the network mode and resolved
 // <folder> for the banner, and this run's firewall log dir, if any.
-type planned struct {
-	spec         container.Spec
-	containerBin string
-	network      network.Mode
-	absTarget    string
-	runLogDir    string
+type Planned struct {
+	// Spec is the container spec to run.
+	Spec container.Spec
+	// ContainerBin is the resolved "container" CLI path.
+	ContainerBin string
+	// Network is the network mode the spec was built for.
+	Network network.Mode
+	// AbsTarget is the resolved, symlink-resolved <folder>.
+	AbsTarget string
+	// RunLogDir is this run's firewall log directory, or "" when
+	// --firewall-log was not given.
+	RunLogDir string
 }
 
 // Plan resolves req into the container spec to run. On error, nothing has
 // been started and the error is fully formed (flag-prefixed,
 // sentinel-wrapped) for the caller to print and exit on.
-func (p Planner) Plan(req RunRequest) (planned, error) {
+func (p Planner) Plan(req RunRequest) (Planned, error) {
 	if req.ProfilePath != "" {
 		pf, err := loadProfile(req.ProfilePath)
 		if err != nil {
-			return planned{}, err
+			return Planned{}, err
 		}
 		applyProfile(&req, *pf)
 	}
-	agent, err := agent.Lookup(req.Agent)
+	ag, err := agent.Lookup(req.Agent)
 	if err != nil {
-		return planned{}, err
+		return Planned{}, fmt.Errorf("%w", err)
 	}
 	absTarget, err := resolveTarget(req.Folder)
 	if err != nil {
-		return planned{}, err
+		return Planned{}, err
 	}
 
 	c := container.Spec{
@@ -252,32 +215,32 @@ func (p Planner) Plan(req RunRequest) (planned, error) {
 		Mounts:      []container.Mount{{Host: absTarget, Target: "/workspace"}},
 		Memory:      req.Memory,
 		TTY:         req.TTY,
-		Command:     []string{agent.Name},
+		Command:     []string{ag.Name},
 	}
 	netMode, err := network.Parse(req.Network)
 	if err != nil {
-		return planned{}, err
+		return Planned{}, fmt.Errorf("%w", err)
 	}
 	netMode.Apply(&c)
 
-	mounts, err := buildMounts(agent, req.Config, req.ConfigFile, req.Sessions)
+	mounts, err := buildMounts(ag, req.Config, req.ConfigFile, req.Sessions)
 	if err != nil {
-		return planned{}, err
+		return Planned{}, err
 	}
 	c.Mounts = append(c.Mounts, mounts...)
 
 	var runLogDir string
 	if req.FirewallLog != "" {
-		runLogDir, err = p.addFirewallLog(agent.Name, req.FirewallLog)
+		runLogDir, err = p.addFirewallLog(ag.Name, req.FirewallLog)
 		if err != nil {
-			return planned{}, err
+			return Planned{}, err
 		}
 		c.Mounts = append(c.Mounts, container.Mount{Host: runLogDir, Target: network.FirewallLogDir})
 	}
 	for _, sf := range req.SecretsFiles {
 		abs, err := resolveSecretsFile(sf)
 		if err != nil {
-			return planned{}, err
+			return Planned{}, err
 		}
 		c.EnvFiles = append(c.EnvFiles, abs)
 	}
@@ -289,9 +252,9 @@ func (p Planner) Plan(req RunRequest) (planned, error) {
 
 	containerBin, err := p.lookPath("container")
 	if err != nil {
-		return planned{}, errNoContainerBin
+		return Planned{}, errNoContainerBin
 	}
-	return planned{spec: c, containerBin: containerBin, network: netMode, absTarget: absTarget, runLogDir: runLogDir}, nil
+	return Planned{Spec: c, ContainerBin: containerBin, Network: netMode, AbsTarget: absTarget, RunLogDir: runLogDir}, nil
 }
 
 // profile is a saved `isolate run` setup, loaded with --profile. Each
@@ -370,12 +333,12 @@ func applyProfile(req *RunRequest, p profile) {
 // addFirewallLog validates the firewall-log parent, creating this run's
 // random-suffixed subdirectory in it (stamped with p.now()); the caller
 // mounts the returned dir.
-func (p Planner) addFirewallLog(agent, parent string) (string, error) {
+func (p Planner) addFirewallLog(ag, parent string) (string, error) {
 	abs, err := resolveFirewallLog(parent)
 	if err != nil {
 		return "", err
 	}
-	return newRunLogDir(abs, agent, p.now())
+	return newRunLogDir(abs, ag, p.now())
 }
 
 // resolveTarget returns the absolute, symlink-resolved form of the <folder>
@@ -419,7 +382,7 @@ func buildMounts(ag *agent.Agent, config, configFile, sessions string) ([]contai
 	return mounts, nil
 }
 
-func configMount(agent *agent.Agent, config string) (container.Mount, error) {
+func configMount(ag *agent.Agent, config string) (container.Mount, error) {
 	abs, err := resolveMountPath("--"+flagConfig, config)
 	if err != nil {
 		return container.Mount{}, err
@@ -435,12 +398,12 @@ func configMount(agent *agent.Agent, config string) (container.Mount, error) {
 	if !info.IsDir() {
 		return container.Mount{}, fmt.Errorf("--config: %s %w", abs, errNotDir)
 	}
-	return container.Mount{Host: abs, Target: agent.ConfigDir}, nil
+	return container.Mount{Host: abs, Target: ag.ConfigDir}, nil
 }
 
-func configFileMount(agent *agent.Agent, configFile string) (container.Mount, error) {
-	if agent.ConfigFile == "" {
-		return container.Mount{}, fmt.Errorf("--config-file %w %q", errUnsupportedFlag, agent.Name)
+func configFileMount(ag *agent.Agent, configFile string) (container.Mount, error) {
+	if ag.ConfigFile == "" {
+		return container.Mount{}, fmt.Errorf("--config-file %w %q", errUnsupportedFlag, ag.Name)
 	}
 	abs, err := resolveMountPath("--"+flagConfigFile, configFile)
 	if err != nil {
@@ -449,12 +412,12 @@ func configFileMount(agent *agent.Agent, configFile string) (container.Mount, er
 	if _, err := os.Stat(abs); err != nil {
 		return container.Mount{}, fmt.Errorf("--config-file: %w", err)
 	}
-	return container.Mount{Host: abs, Target: agent.ConfigFile}, nil
+	return container.Mount{Host: abs, Target: ag.ConfigFile}, nil
 }
 
-func sessionsMount(agent *agent.Agent, sessions string) (container.Mount, error) {
-	if agent.SessionsDir == "" {
-		return container.Mount{}, fmt.Errorf("--sessions %w %q", errUnsupportedFlag, agent.Name)
+func sessionsMount(ag *agent.Agent, sessions string) (container.Mount, error) {
+	if ag.SessionsDir == "" {
+		return container.Mount{}, fmt.Errorf("--sessions %w %q", errUnsupportedFlag, ag.Name)
 	}
 	abs, err := resolveMountPath("--"+flagSessions, sessions)
 	if err != nil {
@@ -463,7 +426,7 @@ func sessionsMount(agent *agent.Agent, sessions string) (container.Mount, error)
 	if err := os.MkdirAll(abs, 0o750); err != nil {
 		return container.Mount{}, fmt.Errorf("--sessions: %w", err)
 	}
-	return container.Mount{Host: abs, Target: agent.SessionsDir}, nil
+	return container.Mount{Host: abs, Target: ag.SessionsDir}, nil
 }
 
 // resolveMountPath returns the absolute form of a host path to mount,
@@ -527,12 +490,12 @@ func resolveFirewallLog(path string) (string, error) {
 // directory, so concurrent runs never share a file and each container sees
 // only its own log. Names sort by start time in UTC, like ulogd's
 // timestamps; the suffix separates runs started in the same second.
-func newRunLogDir(parent, agent string, now time.Time) (string, error) {
+func newRunLogDir(parent, ag string, now time.Time) (string, error) {
 	suffix := make([]byte, 2)
 	if _, err := rand.Read(suffix); err != nil {
 		return "", fmt.Errorf("--firewall-log: %w", err)
 	}
-	name := now.UTC().Format("20060102T150405Z") + "-" + agent + "-" + hex.EncodeToString(suffix)
+	name := now.UTC().Format("20060102T150405Z") + "-" + ag + "-" + hex.EncodeToString(suffix)
 	dir := filepath.Join(parent, name)
 	if err := os.Mkdir(dir, 0o750); err != nil {
 		return "", fmt.Errorf("--firewall-log: %w", err)
