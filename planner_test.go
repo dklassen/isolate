@@ -10,6 +10,7 @@ import (
 	"reflect"
 	"slices"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -173,6 +174,34 @@ func TestPlan(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	// Profile fixtures: a full profile with relative paths resolved
+	// against its own directory, plus malformed ones for the boundary
+	// error cases.
+	profDir := t.TempDir()
+	writeProfileFile := func(name, body string) string {
+		t.Helper()
+		path := filepath.Join(profDir, name)
+		if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return path
+	}
+	profileFull := writeProfileFile("full.json", fmt.Sprintf(`{
+		"agent": "claude",
+		"model": "ollama/qwen3-coder:30b",
+		"network": "ollama",
+		"config": "config",
+		"secrets-file": ["a.env", %q]
+	}`, secrets))
+	profileTypo := writeProfileFile("typo.json", `{"netwrok": "ollama"}`) //nolint:misspell // the misspelled key is the test input
+	if err := os.Mkdir(filepath.Join(profDir, "config"), 0o750); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(profDir, "a.env"), []byte("A=1"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	missingProfile := filepath.Join(profDir, "missing.json")
+
 	okLookPath := func(string) (string, error) { return "/usr/bin/container", nil }
 	missingBin := func(string) (string, error) { return "", errors.New("exec: not found") }
 	fixedNow := func() time.Time { return time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC) }
@@ -184,6 +213,7 @@ func TestPlan(t *testing.T) {
 		lookPath func(string) (string, error)
 		want     *container // non-nil: deep-compare the whole spec
 		wantErr  error      // errors.Is target
+		wantMsg  string     // non-empty: err must contain this exact substring
 		check    func(t *testing.T, req RunRequest, c container)
 	}{{
 		name: "minimal pi run",
@@ -328,9 +358,92 @@ func TestPlan(t *testing.T) {
 		lookPath: missingBin,
 		wantErr:  errNoContainerBin,
 	}, {
-		name:    "profile support is pending",
-		req:     RunRequest{Folder: folder, Agent: "pi", ProfilePath: "assets/profiles/strict.json"},
-		wantErr: errProfilePending,
+		name: "profile sets agent, model, config, and secrets-file when the command line leaves them unset",
+		req: RunRequest{
+			Folder: folder, Agent: "pi", Network: networkOllama.String(), Memory: "4g", ProfilePath: profileFull,
+		},
+		want: &container{
+			image:       imageRef,
+			hostAlias:   hostAlias,
+			hostAliasIP: hostAliasIP,
+			network:     hostOnlyNetwork,
+			caps:        []string{"NET_ADMIN"},
+			env:         []string{ollamaEgress},
+			mounts: []mount{
+				{resolvedFolder, "/workspace"},
+				{filepath.Join(profDir, "config"), claude.ConfigDir},
+			},
+			envFiles: []string{filepath.Join(profDir, "a.env"), secrets},
+			memory:   "4g",
+			command:  []string{"claude", "--model", "ollama/qwen3-coder:30b"},
+		},
+	}, {
+		name: "cli --agent overrides the profile",
+		req: RunRequest{
+			Folder: folder, Agent: "claude", Network: networkOpen.String(), Memory: "4g",
+			ProfilePath: profileFull, Set: RunRequestSet{Agent: true},
+		},
+		check: func(t *testing.T, _ RunRequest, c container) {
+			t.Helper()
+			if c.command[0] != "claude" {
+				t.Fatalf("command = %v, want the CLI --agent claude to win over the profile", c.command)
+			}
+		},
+	}, {
+		name: "profile omitting memory leaves the 4g flag default",
+		req: RunRequest{
+			Folder: folder, Agent: "pi", Network: networkOpen.String(), Memory: "4g", ProfilePath: profileFull,
+		},
+		check: func(t *testing.T, _ RunRequest, c container) {
+			t.Helper()
+			if c.memory != "4g" {
+				t.Fatalf("memory = %q, want the 4g flag default the profile must not clobber", c.memory)
+			}
+		},
+	}, {
+		name: "cli --secrets-file replaces the profile's array wholesale",
+		req: RunRequest{
+			Folder: folder, Agent: "pi", Network: networkOpen.String(), Memory: "4g",
+			ProfilePath:  profileFull,
+			SecretsFiles: []string{secrets},
+			Set:          RunRequestSet{SecretsFiles: true},
+		},
+		check: func(t *testing.T, _ RunRequest, c container) {
+			t.Helper()
+			if want := []string{secrets}; !slices.Equal(c.envFiles, want) {
+				t.Fatalf("envFiles = %v, want %v (no append, no merge)", c.envFiles, want)
+			}
+		},
+	}, {
+		name: "relative profile paths resolve against the profile file's directory",
+		req: RunRequest{
+			Folder: folder, Agent: "pi", Network: networkOpen.String(), Memory: "4g", ProfilePath: profileFull,
+		},
+		check: func(t *testing.T, _ RunRequest, c container) {
+			t.Helper()
+			if want := filepath.Join(profDir, "a.env"); c.envFiles[0] != want {
+				t.Fatalf("envFiles[0] = %q, want %q (relative to the profile)", c.envFiles[0], want)
+			}
+			var configHost string
+			for _, m := range c.mounts {
+				if m.target == claude.ConfigDir {
+					configHost = m.host
+				}
+			}
+			if want := filepath.Join(profDir, "config"); configHost != want {
+				t.Fatalf("config mount host = %q, want %q (relative to the profile)", configHost, want)
+			}
+		},
+	}, {
+		name:    "unknown profile key is rejected by name",
+		req:     RunRequest{Folder: folder, Agent: "pi", Network: networkOpen.String(), ProfilePath: profileTypo},
+		wantErr: nil,
+		wantMsg: "netwrok",
+	}, {
+		name:    "missing profile file error wording is preserved",
+		req:     RunRequest{Folder: folder, Agent: "pi", Network: networkOpen.String(), ProfilePath: missingProfile},
+		wantErr: iofs.ErrNotExist,
+		wantMsg: "--profile: open ",
 	}}
 
 	for _, tt := range tests {
@@ -342,9 +455,12 @@ func TestPlan(t *testing.T) {
 				p.LookPath = okLookPath
 			}
 			c, err := p.Plan(req)
-			if tt.wantErr != nil {
-				if err == nil || !errors.Is(err, tt.wantErr) {
+			if tt.wantErr != nil || tt.wantMsg != "" {
+				if err == nil || (tt.wantErr != nil && !errors.Is(err, tt.wantErr)) {
 					t.Fatalf("err = %v, want it to match %v", err, tt.wantErr)
+				}
+				if tt.wantMsg != "" && !strings.Contains(err.Error(), tt.wantMsg) {
+					t.Fatalf("err = %v, want it to contain %q", err, tt.wantMsg)
 				}
 				return
 			}

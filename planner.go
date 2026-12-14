@@ -1,8 +1,10 @@
 package main
 
 import (
+	"bytes"
 	"crypto/rand"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	iofs "io/fs"
@@ -23,9 +25,6 @@ var (
 	// errNoContainerBin is what Plan returns when the container CLI is not
 	// installed; the wording matches what runCmd's fatalf printed.
 	errNoContainerBin = errors.New("cannot find 'container' in PATH")
-	// errProfilePending guards the 0002 stub until 0003 lands profile
-	// loading and precedence in the planner.
-	errProfilePending = errors.New("profile support is pending (RFC-0003)")
 )
 
 // RunRequest is the resolved intent of one `isolate run` invocation:
@@ -214,7 +213,11 @@ func (p Planner) now() time.Time {
 // for the caller to print and exit on.
 func (p Planner) Plan(req RunRequest) (container, error) {
 	if req.ProfilePath != "" {
-		return container{}, fmt.Errorf("--profile: %w", errProfilePending)
+		pf, err := loadProfile(req.ProfilePath)
+		if err != nil {
+			return container{}, err
+		}
+		applyProfile(&req, *pf)
 	}
 	agent, err := lookupAgent(req.Agent)
 	if err != nil {
@@ -268,6 +271,79 @@ func (p Planner) Plan(req RunRequest) (container, error) {
 		return container{}, errNoContainerBin
 	}
 	return c, nil
+}
+
+// profile is a saved `isolate run` setup, loaded with --profile. Each
+// field fills in the request field of the same name when the command line
+// left it unset; fields given on the command line win. Relative paths are
+// relative to the profile file, so a checked-in profile works from any
+// directory.
+type profile struct {
+	Agent        string   `json:"agent"`
+	Model        string   `json:"model"`
+	Network      string   `json:"network"`
+	Config       string   `json:"config"`
+	ConfigFile   string   `json:"config-file"`
+	Sessions     string   `json:"sessions"`
+	FirewallLog  string   `json:"firewall-log"`
+	SecretsFiles []string `json:"secrets-file"`
+	Memory       string   `json:"memory"`
+}
+
+func loadProfile(path string) (*profile, error) {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return nil, fmt.Errorf("--profile: %w", err)
+	}
+	dec := json.NewDecoder(bytes.NewReader(data))
+	// A misspelled key would otherwise silently drop a setting, such as the
+	// network lockdown.
+	dec.DisallowUnknownFields()
+	var p profile
+	if err := dec.Decode(&p); err != nil {
+		return nil, fmt.Errorf("--profile %s: %w", path, err)
+	}
+
+	dir := filepath.Dir(path)
+	rel := func(s string) string {
+		if s == "" || filepath.IsAbs(s) {
+			return s
+		}
+		return filepath.Join(dir, s)
+	}
+	p.Config = rel(p.Config)
+	p.ConfigFile = rel(p.ConfigFile)
+	p.Sessions = rel(p.Sessions)
+	p.FirewallLog = rel(p.FirewallLog)
+	for i, sf := range p.SecretsFiles {
+		p.SecretsFiles[i] = rel(sf)
+	}
+	return &p, nil
+}
+
+// applyProfile merges a loaded profile into req: every field the command
+// line did not set (req.Set.<Field> false) takes the profile's value; a
+// field the command line did set keeps the CLI value. Empty profile fields
+// are skipped, so a profile can never clobber a flag default (--memory 4g,
+// --network ollama). A --secrets-file given on the CLI replaces the
+// profile's array wholesale — no append, no merge.
+func applyProfile(req *RunRequest, p profile) {
+	set := func(dst *string, val string, given bool) {
+		if !given && val != "" {
+			*dst = val
+		}
+	}
+	set(&req.Agent, p.Agent, req.Set.Agent)
+	set(&req.Model, p.Model, req.Set.Model)
+	set(&req.Network, p.Network, req.Set.Network)
+	set(&req.Config, p.Config, req.Set.Config)
+	set(&req.ConfigFile, p.ConfigFile, req.Set.ConfigFile)
+	set(&req.Sessions, p.Sessions, req.Set.Sessions)
+	set(&req.FirewallLog, p.FirewallLog, req.Set.FirewallLog)
+	set(&req.Memory, p.Memory, req.Set.Memory)
+	if !req.Set.SecretsFiles && len(p.SecretsFiles) > 0 {
+		req.SecretsFiles = p.SecretsFiles
+	}
 }
 
 // addFirewallLog validates the firewall-log parent, creates this run's
