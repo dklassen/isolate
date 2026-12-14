@@ -6,7 +6,7 @@ FROM node:lts-slim
 # downloads and switches to whatever toolchain version that project actually declares (via its
 # `go` or `toolchain` directive) before doing anything else. Bumping this ARG is never required to
 # support a newer project; any reasonably recent version works as the bootstrap.
-ARG GO_VERSION=1.26.1
+ARG GO_VERSION=1.27.3
 RUN set -eux; \
   apt-get update; \
   apt-get install -y --no-install-recommends \
