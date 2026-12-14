@@ -30,6 +30,7 @@
 !/assets/agents/claude/config/home/.gitkeep
 # Skills are checked in; synced/ is claude.ai's per-account copy of its own skills.
 !/assets/agents/claude/config/home/skills/
+/assets/agents/claude/config/home/skills/.trash
 /assets/agents/claude/config/home/skills/synced/
 /assets/agents/claude/config/claude.json
 
