@@ -7,7 +7,6 @@ import (
 	iofs "io/fs"
 	"os"
 	"os/exec"
-	"time"
 
 	"github.com/spf13/cobra"
 	"github.com/spf13/pflag"
@@ -33,7 +32,7 @@ var (
 	errExtraArg      = errors.New("unexpected argument after <folder>")
 )
 
-// Flag names shared by newRunFlags, profile.apply, and buildRequest.
+// Flag names shared by newRunFlags and buildRequest.
 const (
 	flagProfile     = "profile"
 	flagAgent       = "agent"
@@ -99,86 +98,27 @@ func splitAgentArgs(cmd *cobra.Command, args []string) (positional, agentArgs []
 func runCmd(rf *runFlags, folder string, agentArgs []string) {
 	ctx := context.Background()
 
-	if *rf.profile != "" {
-		p, err := loadProfile(*rf.profile)
-		must(err)
-		must(p.apply(rf.fs))
-	}
-	netMode, err := parseNetworkMode(*rf.network)
+	req, err := buildRequest(rf, folder, agentArgs)
+	must(err)
+	pl, err := Planner{}.Plan(req)
 	must(err)
 
-	agent, err := lookupAgent(*rf.agent)
-	must(err)
-
-	absTarget, err := resolveTarget(folder)
-	must(err)
-
-	containerBin, err := exec.LookPath("container")
-	if err != nil {
-		fatalf("cannot find 'container' in PATH")
-	}
-
-	c := container{
-		image:       imageRef,
-		hostAlias:   hostAlias,
-		hostAliasIP: hostAliasIP,
-		mounts:      []mount{{absTarget, "/workspace"}},
-		memory:      *rf.memory,
-		tty:         stdinIsTTY(),
-		command:     []string{agent.Name},
-	}
-	netMode.apply(&c)
-	runLogDir, err := addRunMounts(&c, rf, agent)
-	must(err)
-	if *rf.model != "" {
-		c.command = append(c.command, "--model", *rf.model)
-	}
-	c.command = append(c.command, agentArgs...)
-
-	var runtime containerRuntime = newAppleRuntime(containerBin)
-	must(runtime.Check(ctx, c))
+	var runtime containerRuntime = newAppleRuntime(pl.containerBin)
+	must(runtime.Check(ctx, pl.spec))
 
 	fmt.Println("--- Container Sandbox Active ---")
-	fmt.Printf("Isolating to: %s\n", absTarget)
-	fmt.Printf("Network: %s\n", netMode)
-	if runLogDir != "" {
-		fmt.Printf("Firewall log: %s\n", runLogDir)
+	fmt.Printf("Isolating to: %s\n", pl.absTarget)
+	fmt.Printf("Network: %s\n", pl.network)
+	if pl.runLogDir != "" {
+		fmt.Printf("Firewall log: %s\n", pl.runLogDir)
 	}
 
-	runErr := runtime.Run(ctx, c)
+	runErr := runtime.Run(ctx, pl.spec)
 
 	if exitErr, ok := errors.AsType[*exec.ExitError](runErr); ok {
 		os.Exit(exitErr.ExitCode())
 	}
 	must(runErr)
-}
-
-// addRunMounts adds the config, sessions, firewall log, and secrets files rf
-// asks for to c, returning this run's firewall log directory, if any.
-func addRunMounts(c *container, rf *runFlags, agent *Agent) (runLogDir string, err error) {
-	mounts, err := buildMounts(agent, *rf.config, *rf.configFile, *rf.sessions)
-	if err != nil {
-		return "", err
-	}
-	c.mounts = append(c.mounts, mounts...)
-	if *rf.firewallLog != "" {
-		abs, err := resolveFirewallLog(*rf.firewallLog)
-		if err != nil {
-			return "", err
-		}
-		if runLogDir, err = newRunLogDir(abs, agent.Name, time.Now()); err != nil {
-			return "", err
-		}
-		c.mounts = append(c.mounts, mount{runLogDir, firewallLogDir})
-	}
-	for _, sf := range *rf.secretsFiles {
-		abs, err := resolveSecretsFile(sf)
-		if err != nil {
-			return "", err
-		}
-		c.envFiles = append(c.envFiles, abs)
-	}
-	return runLogDir, nil
 }
 
 // stdinIsTTY reports whether isolate's standard input is a terminal. `container

@@ -23,7 +23,8 @@ var (
 	errUnsupportedFlag = errors.New("is not supported by agent")
 	errDirMissing      = errors.New("does not exist; create it first")
 	// errNoContainerBin is what Plan returns when the container CLI is not
-	// installed; the wording matches what runCmd's fatalf printed.
+	// installed; must(err) prints this verbatim, matching the fatalf
+	// wording the pre-planner pipeline used.
 	errNoContainerBin = errors.New("cannot find 'container' in PATH")
 )
 
@@ -208,24 +209,36 @@ func (p Planner) now() time.Time {
 	return time.Now()
 }
 
-// Plan returns the container spec req asks for. On error, nothing has been
-// started and the error is fully formed (flag-prefixed, sentinel-wrapped)
-// for the caller to print and exit on.
-func (p Planner) Plan(req RunRequest) (container, error) {
+// planned is what Plan hands back: the container spec to run, plus the
+// planning artifacts its caller still needs — the resolved container
+// binary (so it is not LookPath'd twice), the network mode and resolved
+// <folder> for the banner, and this run's firewall log dir, if any.
+type planned struct {
+	spec         container
+	containerBin string
+	network      networkMode
+	absTarget    string
+	runLogDir    string
+}
+
+// Plan resolves req into the container spec to run. On error, nothing has
+// been started and the error is fully formed (flag-prefixed,
+// sentinel-wrapped) for the caller to print and exit on.
+func (p Planner) Plan(req RunRequest) (planned, error) {
 	if req.ProfilePath != "" {
 		pf, err := loadProfile(req.ProfilePath)
 		if err != nil {
-			return container{}, err
+			return planned{}, err
 		}
 		applyProfile(&req, *pf)
 	}
 	agent, err := lookupAgent(req.Agent)
 	if err != nil {
-		return container{}, err
+		return planned{}, err
 	}
 	absTarget, err := resolveTarget(req.Folder)
 	if err != nil {
-		return container{}, err
+		return planned{}, err
 	}
 
 	c := container{
@@ -239,25 +252,28 @@ func (p Planner) Plan(req RunRequest) (container, error) {
 	}
 	netMode, err := parseNetworkMode(req.Network)
 	if err != nil {
-		return container{}, err
+		return planned{}, err
 	}
 	netMode.apply(&c)
 
 	mounts, err := buildMounts(agent, req.Config, req.ConfigFile, req.Sessions)
 	if err != nil {
-		return container{}, err
+		return planned{}, err
 	}
 	c.mounts = append(c.mounts, mounts...)
 
+	var runLogDir string
 	if req.FirewallLog != "" {
-		if err := p.addFirewallLog(&c, agent.Name, req.FirewallLog); err != nil {
-			return container{}, err
+		runLogDir, err = p.addFirewallLog(agent.Name, req.FirewallLog)
+		if err != nil {
+			return planned{}, err
 		}
+		c.mounts = append(c.mounts, mount{runLogDir, firewallLogDir})
 	}
 	for _, sf := range req.SecretsFiles {
 		abs, err := resolveSecretsFile(sf)
 		if err != nil {
-			return container{}, err
+			return planned{}, err
 		}
 		c.envFiles = append(c.envFiles, abs)
 	}
@@ -267,10 +283,11 @@ func (p Planner) Plan(req RunRequest) (container, error) {
 	}
 	c.command = append(c.command, req.AgentArgs...)
 
-	if _, err := p.lookPath("container"); err != nil {
-		return container{}, errNoContainerBin
+	containerBin, err := p.lookPath("container")
+	if err != nil {
+		return planned{}, errNoContainerBin
 	}
-	return c, nil
+	return planned{spec: c, containerBin: containerBin, network: netMode, absTarget: absTarget, runLogDir: runLogDir}, nil
 }
 
 // profile is a saved `isolate run` setup, loaded with --profile. Each
@@ -346,19 +363,15 @@ func applyProfile(req *RunRequest, p profile) {
 	}
 }
 
-// addFirewallLog validates the firewall-log parent, creates this run's
-// random-suffixed subdirectory in it (stamped with p.now()), and mounts it.
-func (p Planner) addFirewallLog(c *container, agent, parent string) error {
+// addFirewallLog validates the firewall-log parent, creating this run's
+// random-suffixed subdirectory in it (stamped with p.now()); the caller
+// mounts the returned dir.
+func (p Planner) addFirewallLog(agent, parent string) (string, error) {
 	abs, err := resolveFirewallLog(parent)
 	if err != nil {
-		return err
+		return "", err
 	}
-	dir, err := newRunLogDir(abs, agent, p.now())
-	if err != nil {
-		return err
-	}
-	c.mounts = append(c.mounts, mount{dir, firewallLogDir})
-	return nil
+	return newRunLogDir(abs, agent, p.now())
 }
 
 // resolveTarget returns the absolute, symlink-resolved form of the <folder>

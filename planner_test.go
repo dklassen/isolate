@@ -279,6 +279,10 @@ func TestPlan(t *testing.T) {
 		req:     RunRequest{Folder: folder, Agent: "claude", Network: networkOpen.String(), Sessions: filepath.Join(dir, "sessions")},
 		wantErr: errUnsupportedFlag,
 	}, {
+		name:    "missing config-file is rejected",
+		req:     RunRequest{Folder: folder, Agent: "claude", Network: networkOpen.String(), ConfigFile: filepath.Join(dir, "missing.json")},
+		wantErr: iofs.ErrNotExist,
+	}, {
 		name:    "missing config dir",
 		req:     RunRequest{Folder: folder, Agent: "pi", Network: networkOpen.String(), Config: filepath.Join(dir, "nope")},
 		wantErr: iofs.ErrNotExist,
@@ -319,7 +323,7 @@ func TestPlan(t *testing.T) {
 			if err != nil {
 				t.Fatalf("second Plan: %v", err)
 			}
-			second := again.mounts[len(again.mounts)-1]
+			second := again.spec.mounts[len(again.spec.mounts)-1]
 			if second.host == last.host {
 				t.Fatalf("two runs with the same clock shared %q", last.host)
 			}
@@ -454,7 +458,7 @@ func TestPlan(t *testing.T) {
 			if p.LookPath == nil {
 				p.LookPath = okLookPath
 			}
-			c, err := p.Plan(req)
+			pl, err := p.Plan(req)
 			if tt.wantErr != nil || tt.wantMsg != "" {
 				if err == nil || (tt.wantErr != nil && !errors.Is(err, tt.wantErr)) {
 					t.Fatalf("err = %v, want it to match %v", err, tt.wantErr)
@@ -467,11 +471,11 @@ func TestPlan(t *testing.T) {
 			if err != nil {
 				t.Fatalf("Plan: %v", err)
 			}
-			if tt.want != nil && !reflect.DeepEqual(c, *tt.want) {
-				t.Fatalf("spec =\n%+v\nwant\n%+v", c, *tt.want)
+			if tt.want != nil && !reflect.DeepEqual(pl.spec, *tt.want) {
+				t.Fatalf("spec =\n%+v\nwant\n%+v", pl.spec, *tt.want)
 			}
 			if tt.check != nil {
-				tt.check(t, req, c)
+				tt.check(t, req, pl.spec)
 			}
 		})
 	}
