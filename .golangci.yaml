@@ -84,6 +84,13 @@ formatters:
   enable:
     - gofumpt
     - goimports
+  exclusions:
+    paths:
+      # claude writes scratch .go files under its live-mounted config home
+      # at runtime (gitignored, same reason `dev test` uses `.` not `./...`);
+      # they are the agent's work, not this codebase, and are often
+      # mid-write/unparseable.
+      - assets/agents/claude/config/home/
 
 issues:
   max-issues-per-linter: 0

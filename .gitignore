@@ -1,6 +1,7 @@
 /bin/
 /isolate
 .dev/
+/docs
 
 # Runtime state written into assets/agents/pi/config* by pi itself when --config is
 # live-mounted at /home/agent/.pi (see run.go). agent/npm/ is deliberately absent:
