@@ -41,8 +41,9 @@ var (
 	errExtraArg        = errors.New("unexpected argument after <folder>")
 )
 
-// Flag names shared by newRunFlags and profile.apply.
+// Flag names shared by newRunFlags, profile.apply, and buildRequest.
 const (
+	flagProfile     = "profile"
 	flagAgent       = "agent"
 	flagModel       = "model"
 	flagNetwork     = "network"
@@ -57,7 +58,7 @@ const (
 func newRunFlags(fs *pflag.FlagSet) *runFlags {
 	rf := &runFlags{
 		fs:           fs,
-		profile:      fs.String("profile", "", "Path to a JSON profile that fills in the other flags (agent, model, network, config, ...); flags given on the command line override it"),
+		profile:      fs.String(flagProfile, "", "Path to a JSON profile that fills in the other flags (agent, model, network, config, ...); flags given on the command line override it"),
 		agent:        fs.String(flagAgent, "pi", "Which agent to run inside the container (pi, claude)"),
 		model:        fs.String(flagModel, "", "Model passed to the agent as --model (e.g. ollama/qwen3-coder:30b for pi); empty uses the agent's configured default"),
 		network:      fs.String(flagNetwork, networkOllama.String(), "Network access: ollama (only the host's Ollama port), host (host only, no internet), or open (internet and host)"),
