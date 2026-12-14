@@ -2,15 +2,11 @@ package main
 
 import (
 	"context"
-	"crypto/rand"
-	"encoding/hex"
 	"errors"
 	"fmt"
 	iofs "io/fs"
 	"os"
 	"os/exec"
-	"path/filepath"
-	"strings"
 	"time"
 
 	"github.com/spf13/cobra"
@@ -33,12 +29,8 @@ type runFlags struct {
 }
 
 var (
-	errBadMountPath    = errors.New("must not contain ':' or newlines (container's -v mount syntax would misparse it)")
-	errNotDir          = errors.New("is not a directory")
-	errUnsupportedFlag = errors.New("is not supported by agent")
-	errDirMissing      = errors.New("does not exist; create it first")
-	errMissingFolder   = errors.New("missing <folder>")
-	errExtraArg        = errors.New("unexpected argument after <folder>")
+	errMissingFolder = errors.New("missing <folder>")
+	errExtraArg      = errors.New("unexpected argument after <folder>")
 )
 
 // Flag names shared by newRunFlags, profile.apply, and buildRequest.
@@ -161,22 +153,6 @@ func runCmd(rf *runFlags, folder string, agentArgs []string) {
 	must(runErr)
 }
 
-// resolveTarget returns the absolute, symlink-resolved form of the <folder>
-// to isolate, creating it if needed.
-func resolveTarget(path string) (string, error) {
-	abs, err := resolveMountPath("<folder>", path)
-	if err != nil {
-		return "", err
-	}
-	if err := os.MkdirAll(abs, 0o750); err != nil {
-		return "", fmt.Errorf("<folder>: %w", err)
-	}
-	if resolved, err := filepath.EvalSymlinks(abs); err == nil {
-		return resolveMountPath("<folder>", resolved)
-	}
-	return abs, nil
-}
-
 // addRunMounts adds the config, sessions, firewall log, and secrets files rf
 // asks for to c, returning this run's firewall log directory, if any.
 func addRunMounts(c *container, rf *runFlags, agent *Agent) (runLogDir string, err error) {
@@ -203,152 +179,6 @@ func addRunMounts(c *container, rf *runFlags, agent *Agent) (runLogDir string, e
 		c.envFiles = append(c.envFiles, abs)
 	}
 	return runLogDir, nil
-}
-
-// buildMounts resolves --config, --config-file, and --sessions into mounts
-// for the given agent, validating that each flag's mount point is one the
-// agent actually supports.
-func buildMounts(agent *Agent, config, configFile, sessions string) ([]mount, error) {
-	var mounts []mount
-	for _, m := range []struct {
-		path  string
-		mount func(*Agent, string) (mount, error)
-	}{
-		{config, configMount},
-		{configFile, configFileMount},
-		{sessions, sessionsMount},
-	} {
-		if m.path == "" {
-			continue
-		}
-		mnt, err := m.mount(agent, m.path)
-		if err != nil {
-			return nil, err
-		}
-		mounts = append(mounts, mnt)
-	}
-	return mounts, nil
-}
-
-func configMount(agent *Agent, config string) (mount, error) {
-	abs, err := resolveMountPath("--"+flagConfig, config)
-	if err != nil {
-		return mount{}, err
-	}
-	// Unlike --sessions, this is not created on demand: a config
-	// directory is something the user already populated, so a typo'd
-	// path should fail loudly rather than start the agent against an
-	// empty config and silently lose its history and extensions.
-	info, err := os.Stat(abs)
-	if err != nil {
-		return mount{}, fmt.Errorf("--config: %w", err)
-	}
-	if !info.IsDir() {
-		return mount{}, fmt.Errorf("--config: %s %w", abs, errNotDir)
-	}
-	return mount{abs, agent.ConfigDir}, nil
-}
-
-func configFileMount(agent *Agent, configFile string) (mount, error) {
-	if agent.ConfigFile == "" {
-		return mount{}, fmt.Errorf("--config-file %w %q", errUnsupportedFlag, agent.Name)
-	}
-	abs, err := resolveMountPath("--"+flagConfigFile, configFile)
-	if err != nil {
-		return mount{}, err
-	}
-	if _, err := os.Stat(abs); err != nil {
-		return mount{}, fmt.Errorf("--config-file: %w", err)
-	}
-	return mount{abs, agent.ConfigFile}, nil
-}
-
-func sessionsMount(agent *Agent, sessions string) (mount, error) {
-	if agent.SessionsDir == "" {
-		return mount{}, fmt.Errorf("--sessions %w %q", errUnsupportedFlag, agent.Name)
-	}
-	abs, err := resolveMountPath("--"+flagSessions, sessions)
-	if err != nil {
-		return mount{}, err
-	}
-	if err := os.MkdirAll(abs, 0o750); err != nil {
-		return mount{}, fmt.Errorf("--sessions: %w", err)
-	}
-	return mount{abs, agent.SessionsDir}, nil
-}
-
-// resolveMountPath returns the absolute form of a host path to mount,
-// prefixing errors with what the path was given as.
-func resolveMountPath(what, path string) (string, error) {
-	abs, err := filepath.Abs(path)
-	if err != nil {
-		return "", fmt.Errorf("%s: %w", what, err)
-	}
-	if err := checkMountHostPath(abs); err != nil {
-		return "", fmt.Errorf("%s: %w", what, err)
-	}
-	return abs, nil
-}
-
-// checkMountHostPath rejects host paths that would corrupt a container
-// "-v host:container" mount spec: container's -v syntax has no way to
-// represent a ":" or a newline inside the host side, so the spec misparses
-// (a ":" path reads as a host prefix with the rest as an option).
-func checkMountHostPath(path string) error {
-	if strings.ContainsAny(path, ":\n") {
-		return fmt.Errorf("path %q %w", path, errBadMountPath)
-	}
-	return nil
-}
-
-// resolveSecretsFile validates that a --secrets-file host path exists and
-// returns its absolute form, ready to pass to `container run --env-file`.
-func resolveSecretsFile(path string) (string, error) {
-	abs, err := filepath.Abs(path)
-	if err != nil {
-		return "", fmt.Errorf("--secrets-file: %w", err)
-	}
-	if _, err := os.Stat(abs); err != nil {
-		return "", fmt.Errorf("--secrets-file: %w", err)
-	}
-	return abs, nil
-}
-
-// resolveFirewallLog validates that a --firewall-log host path is an existing
-// directory that can be mounted, and returns its absolute form.
-func resolveFirewallLog(path string) (string, error) {
-	abs, err := resolveMountPath("--"+flagFirewallLog, path)
-	if err != nil {
-		return "", err
-	}
-	info, err := os.Stat(abs)
-	if errors.Is(err, iofs.ErrNotExist) {
-		return "", fmt.Errorf("--firewall-log: directory %s %w", abs, errDirMissing)
-	}
-	if err != nil {
-		return "", fmt.Errorf("--firewall-log: %w", err)
-	}
-	if !info.IsDir() {
-		return "", fmt.Errorf("--firewall-log: %s %w", abs, errNotDir)
-	}
-	return abs, nil
-}
-
-// newRunLogDir creates this run's own subdirectory of the --firewall-log
-// directory, so concurrent runs never share a file and each container sees
-// only its own log. Names sort by start time in UTC, like ulogd's
-// timestamps; the suffix separates runs started in the same second.
-func newRunLogDir(parent, agent string, now time.Time) (string, error) {
-	suffix := make([]byte, 2)
-	if _, err := rand.Read(suffix); err != nil {
-		return "", fmt.Errorf("--firewall-log: %w", err)
-	}
-	name := now.UTC().Format("20060102T150405Z") + "-" + agent + "-" + hex.EncodeToString(suffix)
-	dir := filepath.Join(parent, name)
-	if err := os.Mkdir(dir, 0o750); err != nil {
-		return "", fmt.Errorf("--firewall-log: %w", err)
-	}
-	return dir, nil
 }
 
 // stdinIsTTY reports whether isolate's standard input is a terminal. `container

@@ -1,11 +1,17 @@
 package main
 
 import (
+	"errors"
 	"fmt"
 	"io"
+	iofs "io/fs"
+	"os"
+	"path/filepath"
 	"reflect"
 	"slices"
+	"strconv"
 	"testing"
+	"time"
 
 	"github.com/spf13/cobra"
 )
@@ -128,5 +134,229 @@ func TestBuildRequestRoundTripsEveryField(t *testing.T) {
 	req.TTY = want.TTY
 	if !reflect.DeepEqual(req, want) {
 		t.Fatalf("req =\n%+v\nwant\n%+v", req, want)
+	}
+}
+
+// TestPlan exercises Plan at its boundary: the whole request in, the
+// container spec (or the fully formed error) out. Filesystem side effects
+// land in t.TempDir.
+func TestPlan(t *testing.T) {
+	pi := agents["pi"]
+	claude := agents["claude"]
+
+	dir := t.TempDir()
+	folder := filepath.Join(dir, "folder")
+	if err := os.MkdirAll(folder, 0o750); err != nil {
+		t.Fatal(err)
+	}
+	resolvedFolder, err := filepath.EvalSymlinks(folder)
+	if err != nil {
+		t.Fatal(err)
+	}
+	configDir := filepath.Join(dir, "config")
+	if err := os.Mkdir(configDir, 0o750); err != nil {
+		t.Fatal(err)
+	}
+	claudeJSON := filepath.Join(dir, "claude.json")
+	secrets := filepath.Join(dir, "secrets.env")
+	fwParent := filepath.Join(dir, "firewall")
+	plainFile := filepath.Join(dir, "plain")
+	for _, f := range []struct {
+		path string
+		body string
+	}{{claudeJSON, "{}"}, {secrets, "GH_TOKEN=x"}, {plainFile, "x"}} {
+		if err := os.WriteFile(f.path, []byte(f.body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Mkdir(fwParent, 0o750); err != nil {
+		t.Fatal(err)
+	}
+
+	okLookPath := func(string) (string, error) { return "/usr/bin/container", nil }
+	missingBin := func(string) (string, error) { return "", errors.New("exec: not found") }
+	fixedNow := func() time.Time { return time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC) }
+	ollamaEgress := "ISOLATE_EGRESS=" + hostAlias + "=" + hostAliasIP + ":" + strconv.Itoa(ollamaPort)
+
+	tests := []struct {
+		name     string
+		req      RunRequest
+		lookPath func(string) (string, error)
+		want     *container // non-nil: deep-compare the whole spec
+		wantErr  error      // errors.Is target
+		check    func(t *testing.T, req RunRequest, c container)
+	}{{
+		name: "minimal pi run",
+		req: RunRequest{
+			Folder: folder, Agent: "pi", Network: networkOllama.String(), Memory: "4g",
+		},
+		want: &container{
+			image:       imageRef,
+			hostAlias:   hostAlias,
+			hostAliasIP: hostAliasIP,
+			network:     hostOnlyNetwork,
+			caps:        []string{"NET_ADMIN"},
+			env:         []string{ollamaEgress},
+			mounts:      []mount{{resolvedFolder, "/workspace"}},
+			memory:      "4g",
+			command:     []string{"pi"},
+		},
+	}, {
+		name: "claude mounts its config file",
+		req: RunRequest{
+			Folder: folder, Agent: "claude", Network: networkOpen.String(), Memory: "4g", ConfigFile: claudeJSON,
+		},
+		want: &container{
+			image:       imageRef,
+			hostAlias:   hostAlias,
+			hostAliasIP: hostAliasIP,
+			mounts: []mount{
+				{resolvedFolder, "/workspace"},
+				{claudeJSON, claude.ConfigFile},
+			},
+			memory:  "4g",
+			command: []string{"claude"},
+		},
+	}, {
+		name: "pi mounts and creates its sessions dir",
+		req: RunRequest{
+			Folder: folder, Agent: "pi", Network: networkOpen.String(), Memory: "4g",
+			Sessions: filepath.Join(dir, "sessions"),
+		},
+		want: &container{
+			image:       imageRef,
+			hostAlias:   hostAlias,
+			hostAliasIP: hostAliasIP,
+			mounts: []mount{
+				{resolvedFolder, "/workspace"},
+				{filepath.Join(dir, "sessions"), pi.SessionsDir},
+			},
+			memory:  "4g",
+			command: []string{"pi"},
+		},
+		check: func(t *testing.T, req RunRequest, c container) {
+			t.Helper()
+			if _, err := os.Stat(filepath.Join(dir, "sessions")); err != nil {
+				t.Fatalf("sessions dir was not created: %v", err)
+			}
+		},
+	}, {
+		name:    "pi rejects config-file",
+		req:     RunRequest{Folder: folder, Agent: "pi", Network: networkOpen.String(), ConfigFile: claudeJSON},
+		wantErr: errUnsupportedFlag,
+	}, {
+		name:    "claude rejects sessions",
+		req:     RunRequest{Folder: folder, Agent: "claude", Network: networkOpen.String(), Sessions: filepath.Join(dir, "sessions")},
+		wantErr: errUnsupportedFlag,
+	}, {
+		name:    "missing config dir",
+		req:     RunRequest{Folder: folder, Agent: "pi", Network: networkOpen.String(), Config: filepath.Join(dir, "nope")},
+		wantErr: iofs.ErrNotExist,
+	}, {
+		name:    "config path is not a directory",
+		req:     RunRequest{Folder: folder, Agent: "pi", Network: networkOpen.String(), Config: claudeJSON},
+		wantErr: errNotDir,
+	}, {
+		name:    "colon in mount path",
+		req:     RunRequest{Folder: folder, Agent: "pi", Network: networkOpen.String(), Config: filepath.Join(dir, "config:bad")},
+		wantErr: errBadMountPath,
+	}, {
+		name:    "firewall-log parent missing",
+		req:     RunRequest{Folder: folder, Agent: "pi", Network: networkOpen.String(), FirewallLog: filepath.Join(dir, "nofirewall")},
+		wantErr: errDirMissing,
+	}, {
+		name:    "firewall-log parent is a file",
+		req:     RunRequest{Folder: folder, Agent: "pi", Network: networkOpen.String(), FirewallLog: plainFile},
+		wantErr: errNotDir,
+	}, {
+		name: "firewall-log dir is mounted and unique per run",
+		req: RunRequest{
+			Folder: folder, Agent: "pi", Network: networkOllama.String(), Memory: "4g", FirewallLog: fwParent,
+		},
+		lookPath: okLookPath,
+		check: func(t *testing.T, req RunRequest, c container) {
+			t.Helper()
+			last := c.mounts[len(c.mounts)-1]
+			if last.target != firewallLogDir {
+				t.Fatalf("last mount target = %q, want %q", last.target, firewallLogDir)
+			}
+			if _, err := os.Stat(last.host); err != nil {
+				t.Fatalf("run log dir was not created: %v", err)
+			}
+			// The same injected clock must not reuse the dir name: the
+			// random suffix is what keeps concurrent runs apart.
+			again, err := (Planner{LookPath: okLookPath, Now: fixedNow}).Plan(req)
+			if err != nil {
+				t.Fatalf("second Plan: %v", err)
+			}
+			second := again.mounts[len(again.mounts)-1]
+			if second.host == last.host {
+				t.Fatalf("two runs with the same clock shared %q", last.host)
+			}
+		},
+	}, {
+		name: "secrets files resolve to env files",
+		req: RunRequest{
+			Folder: folder, Agent: "pi", Network: networkOpen.String(), Memory: "4g",
+			SecretsFiles: []string{secrets},
+		},
+		want: &container{
+			image:       imageRef,
+			hostAlias:   hostAlias,
+			hostAliasIP: hostAliasIP,
+			envFiles:    []string{secrets},
+			mounts:      []mount{{resolvedFolder, "/workspace"}},
+			memory:      "4g",
+			command:     []string{"pi"},
+		},
+	}, {
+		name: "model and agent args order the command",
+		req: RunRequest{
+			Folder: folder, Agent: "pi", Network: networkOpen.String(), Memory: "4g",
+			Model: "ollama/qwen3-coder:30b", AgentArgs: []string{"--resume", "-x"},
+		},
+		check: func(t *testing.T, _ RunRequest, c container) {
+			t.Helper()
+			want := []string{"pi", "--model", "ollama/qwen3-coder:30b", "--resume", "-x"}
+			if !slices.Equal(c.command, want) {
+				t.Fatalf("command = %v, want %v", c.command, want)
+			}
+		},
+	}, {
+		name:     "missing container binary",
+		req:      RunRequest{Folder: folder, Agent: "pi", Network: networkOpen.String()},
+		lookPath: missingBin,
+		wantErr:  errNoContainerBin,
+	}, {
+		name:    "profile support is pending",
+		req:     RunRequest{Folder: folder, Agent: "pi", ProfilePath: "assets/profiles/strict.json"},
+		wantErr: errProfilePending,
+	}}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			req := tt.req
+			req.TTY = false
+			p := Planner{LookPath: tt.lookPath}
+			if p.LookPath == nil {
+				p.LookPath = okLookPath
+			}
+			c, err := p.Plan(req)
+			if tt.wantErr != nil {
+				if err == nil || !errors.Is(err, tt.wantErr) {
+					t.Fatalf("err = %v, want it to match %v", err, tt.wantErr)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("Plan: %v", err)
+			}
+			if tt.want != nil && !reflect.DeepEqual(c, *tt.want) {
+				t.Fatalf("spec =\n%+v\nwant\n%+v", c, *tt.want)
+			}
+			if tt.check != nil {
+				tt.check(t, req, c)
+			}
+		})
 	}
 }
