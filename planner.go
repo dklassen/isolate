@@ -140,7 +140,7 @@ type RunRequestSet struct {
 // --secrets-file is an array flag: Visit reports it as set once, and the
 // whole CLI array replaces profile values later, so Set.SecretsFiles is
 // the only distinction that matters.
-func buildRequest(rf *runFlags, folder string, agentArgs []string) (RunRequest, error) { //nolint:unparam // the error is always nil today; the RFC-1 interface reserves it for the profile precedence that 0003 moves here
+func buildRequest(rf *runFlags, folder string, agentArgs []string) (RunRequest, error) { //nolint:unparam // the error is always nil today; the RFC-1 interface reserves it for request validation a later RFC may add
 	var set RunRequestSet
 	rf.fs.Visit(func(f *pflag.Flag) {
 		switch f.Name {
@@ -199,7 +199,7 @@ func (p Planner) lookPath(name string) (string, error) {
 	if p.LookPath != nil {
 		return p.LookPath(name)
 	}
-	return exec.LookPath(name)
+	return exec.LookPath(name) //nolint:wrapcheck // Plan discards this error and returns errNoContainerBin with the user-facing wording
 }
 
 func (p Planner) now() time.Time {

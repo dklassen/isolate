@@ -6,6 +6,7 @@ import (
 	"io"
 	iofs "io/fs"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"reflect"
 	"slices"
@@ -141,6 +142,8 @@ func TestBuildRequestRoundTripsEveryField(t *testing.T) {
 // TestPlan exercises Plan at its boundary: the whole request in, the
 // container spec (or the fully formed error) out. Filesystem side effects
 // land in t.TempDir.
+//
+//nolint:gocognit // one flat table: each row is one boundary case, not control flow; the complexity is the cases themselves
 func TestPlan(t *testing.T) {
 	pi := agents["pi"]
 	claude := agents["claude"]
@@ -203,7 +206,7 @@ func TestPlan(t *testing.T) {
 	missingProfile := filepath.Join(profDir, "missing.json")
 
 	okLookPath := func(string) (string, error) { return "/usr/bin/container", nil }
-	missingBin := func(string) (string, error) { return "", errors.New("exec: not found") }
+	missingBin := func(string) (string, error) { return "", exec.ErrNotFound }
 	fixedNow := func() time.Time { return time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC) }
 	ollamaEgress := "ISOLATE_EGRESS=" + hostAlias + "=" + hostAliasIP + ":" + strconv.Itoa(ollamaPort)
 
@@ -264,7 +267,7 @@ func TestPlan(t *testing.T) {
 			memory:  "4g",
 			command: []string{"pi"},
 		},
-		check: func(t *testing.T, req RunRequest, c container) {
+		check: func(t *testing.T, _ RunRequest, c container) {
 			t.Helper()
 			if _, err := os.Stat(filepath.Join(dir, "sessions")); err != nil {
 				t.Fatalf("sessions dir was not created: %v", err)
@@ -442,7 +445,7 @@ func TestPlan(t *testing.T) {
 		name:    "unknown profile key is rejected by name",
 		req:     RunRequest{Folder: folder, Agent: "pi", Network: networkOpen.String(), ProfilePath: profileTypo},
 		wantErr: nil,
-		wantMsg: "netwrok",
+		wantMsg: "netwrok", //nolint:misspell // the misspelled key is the test input
 	}, {
 		name:    "missing profile file error wording is preserved",
 		req:     RunRequest{Folder: folder, Agent: "pi", Network: networkOpen.String(), ProfilePath: missingProfile},
