@@ -3,9 +3,9 @@ name: isolate
 # dev exports these into your shell inside the repo, hence the prefix.
 env:
   ISOLATE_BIN: bin/isolate
-  # Keep in sync with Version in internal/version (imageRef derives it)
+  # Keep in sync with Version in internal/version (container.ImageRef derives it)
   ISOLATE_IMAGE_REF: isolate-agents:0.1.0
-  # Keep in sync with hostAlias and hostAliasIP in container.go
+  # Keep in sync with HostAlias and HostAliasIP in internal/container/container.go
   ISOLATE_HOST_ALIAS: host.container.internal
   ISOLATE_HOST_ALIAS_IP: 203.0.113.113
   # Keep in sync with hostOnlyNetwork in network.go
@@ -24,7 +24,8 @@ deps:
 
     - name: host alias is registered (needs sudo)
       # dns list prints only the domain; the --localhost address is in the
-      # resolver file dns create writes (dnsResolverPrefix in container.go).
+      # resolver file dns create writes (dnsResolverPrefix in
+      # internal/container/container.go).
       met: |
         f="/etc/resolver/containerization.$ISOLATE_HOST_ALIAS"
         [ -e "$f" ] && grep -qx "options localhost:$ISOLATE_HOST_ALIAS_IP" "$f"

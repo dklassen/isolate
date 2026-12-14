@@ -1,4 +1,6 @@
-package main
+// Package container describes the container isolate runs and runs it on a
+// container system.
+package container
 
 import (
 	"context"
@@ -13,18 +15,22 @@ import (
 )
 
 const (
-	hostAlias = "host.container.internal"
-	// hostAliasIP is the --localhost address hostAlias is registered with.
+	// HostAlias is the name the container reaches the host by, registered
+	// to resolve to HostAliasIP.
+	HostAlias = "host.container.internal"
+	// HostAliasIP is the --localhost address HostAlias is registered with.
 	// Host-only networks have no working DNS, so the firewall can't resolve
-	// hostAlias and is given this address instead.
-	hostAliasIP = "203.0.113.113"
-	// `container system dns create` writes each domain, with its --localhost
-	// address, to this file; `dns list` prints only the domain.
+	// HostAlias and is given this address instead.
+	HostAliasIP = "203.0.113.113"
+	// dnsResolverPrefix is where `container system dns create` writes each
+	// domain, with its --localhost address; `dns list` prints only the
+	// domain.
 	dnsResolverPrefix = "/etc/resolver/containerization."
-	// Derived from version.Version (internal/version) so bumping the release
-	// means editing one place; dev.yaml's ISOLATE_IMAGE_REF still needs to be
+	// ImageRef is the agent image isolate runs. Derived from
+	// version.Version (internal/version) so bumping the release means
+	// editing one place; dev.yaml's ISOLATE_IMAGE_REF still needs to be
 	// kept in sync (its comment tracks this).
-	imageRef = "isolate-agents:" + version.Version
+	ImageRef = "isolate-agents:" + version.Version
 )
 
 var (
@@ -33,65 +39,78 @@ var (
 	errWrongHostAliasIP = errors.New("has the wrong address")
 )
 
-// container describes one isolate run: what a containerRuntime checks, then
-// runs.
-type container struct {
-	image string
-	// network is "" for the runtime's default network.
-	network string
-	// hostAlias is the name the container reaches the host by, registered to
-	// resolve to hostAliasIP.
-	hostAlias   string
-	hostAliasIP string
-	caps        []string
-	env         []string // KEY=VALUE
-	envFiles    []string
-	mounts      []mount
-	memory      string // "" for no limit
-	tty         bool
-	command     []string // arguments to the image's entrypoint
+// Spec describes one isolate run: what a Runtime checks, then runs.
+type Spec struct {
+	// Image is the image reference to run.
+	Image string
+	// Network is "" for the runtime's default network.
+	Network string
+	// HostAlias is the name the container reaches the host by, registered
+	// to resolve to HostAliasIP.
+	HostAlias string
+	// HostAliasIP is the --localhost address HostAlias is registered with.
+	HostAliasIP string
+	// Caps are capabilities to add to the container.
+	Caps []string
+	// Env are environment variables to pass through, as KEY=VALUE.
+	Env []string // KEY=VALUE
+	// EnvFiles are host key=value files passed through via --env-file.
+	EnvFiles []string
+	// Mounts are the host paths bound into the container.
+	Mounts []Mount
+	// Memory is the memory limit; "" for no limit.
+	Memory string // "" for no limit
+	// TTY attaches a terminal to stdin.
+	TTY bool
+	// Command is the arguments to the image's entrypoint.
+	Command []string // arguments to the image's entrypoint
 }
 
-// mount binds the host path host into the container at target.
-type mount struct {
-	host, target string
+// Mount binds the host path Host into the container at Target.
+type Mount struct {
+	// Host is the host path to bind into the container.
+	Host string
+	// Target is the container path Host is bound to.
+	Target string
 }
 
-// containerRuntime runs containers on some container system.
-type containerRuntime interface {
-	// Check returns an actionable error if c can't run here.
-	Check(ctx context.Context, c container) error
-	// Run runs c on isolate's stdio until it exits.
-	Run(ctx context.Context, c container) error
+// Runtime runs containers on some container system.
+type Runtime interface {
+	// Check returns an actionable error if the spec can't run here.
+	Check(ctx context.Context, spec Spec) error
+	// Run runs the spec on isolate's stdio until it exits.
+	Run(ctx context.Context, spec Spec) error
 }
 
-// appleRuntime is the containerRuntime for Apple's container CLI.
+// appleRuntime is the Runtime for Apple's container CLI.
 type appleRuntime struct {
 	bin            string
 	resolverPrefix string
 }
 
-func newAppleRuntime(bin string) appleRuntime {
+// NewAppleRuntime returns the Runtime that drives Apple's container CLI,
+// invoking the binary at bin.
+func NewAppleRuntime(bin string) Runtime {
 	return appleRuntime{bin: bin, resolverPrefix: dnsResolverPrefix}
 }
 
-func (r appleRuntime) Check(ctx context.Context, c container) error {
-	if err := r.checkImage(ctx, c.image); err != nil {
+func (r appleRuntime) Check(ctx context.Context, spec Spec) error {
+	if err := r.checkImage(ctx, spec.Image); err != nil {
 		return err
 	}
-	if c.hostAlias != "" {
-		if err := r.checkHostAlias(c.hostAlias, c.hostAliasIP); err != nil {
+	if spec.HostAlias != "" {
+		if err := r.checkHostAlias(spec.HostAlias, spec.HostAliasIP); err != nil {
 			return err
 		}
 	}
-	if c.network != "" {
-		return r.checkNetwork(ctx, c.network)
+	if spec.Network != "" {
+		return r.checkNetwork(ctx, spec.Network)
 	}
 	return nil
 }
 
-func (r appleRuntime) Run(ctx context.Context, c container) error {
-	cmd := exec.CommandContext(ctx, r.bin, r.runArgs(c)...)
+func (r appleRuntime) Run(ctx context.Context, spec Spec) error {
+	cmd := exec.CommandContext(ctx, r.bin, r.runArgs(spec)...)
 	cmd.Stdin = os.Stdin
 	cmd.Stdout = os.Stdout
 	cmd.Stderr = os.Stderr
@@ -101,35 +120,35 @@ func (r appleRuntime) Run(ctx context.Context, c container) error {
 	return nil
 }
 
-// runArgs returns the `container run` arguments for c.
-func (r appleRuntime) runArgs(c container) []string {
+// runArgs returns the `container run` arguments for spec.
+func (r appleRuntime) runArgs(spec Spec) []string {
 	args := []string{"run", "--rm"}
 	// -t demands a terminal attached to stdin; scripts and CI don't have one.
-	if c.tty {
+	if spec.TTY {
 		args = append(args, "-it")
 	} else {
 		args = append(args, "-i")
 	}
-	for _, m := range c.mounts {
-		args = append(args, "-v", m.host+":"+m.target)
+	for _, m := range spec.Mounts {
+		args = append(args, "-v", m.Host+":"+m.Target)
 	}
-	if c.network != "" {
-		args = append(args, "--network", c.network)
+	if spec.Network != "" {
+		args = append(args, "--network", spec.Network)
 	}
-	for _, cp := range c.caps {
+	for _, cp := range spec.Caps {
 		args = append(args, "--cap-add", cp)
 	}
-	for _, e := range c.env {
+	for _, e := range spec.Env {
 		args = append(args, "--env", e)
 	}
-	for _, f := range c.envFiles {
+	for _, f := range spec.EnvFiles {
 		args = append(args, "--env-file", f)
 	}
-	if c.memory != "" {
-		args = append(args, "--memory", c.memory)
+	if spec.Memory != "" {
+		args = append(args, "--memory", spec.Memory)
 	}
-	args = append(args, c.image)
-	return append(args, c.command...)
+	args = append(args, spec.Image)
+	return append(args, spec.Command...)
 }
 
 func (r appleRuntime) checkImage(ctx context.Context, ref string) error {

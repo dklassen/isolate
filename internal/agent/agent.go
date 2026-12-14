@@ -17,9 +17,17 @@ var errUnknownAgent = errors.New("unknown agent")
 // for ConfigFile or SessionsDir means the agent has no such mount point,
 // and the planner rejects the corresponding flag for that agent.
 type Agent struct {
-	Name        string
-	ConfigDir   string
-	ConfigFile  string
+	// Name is the agent's exec name, also the dispatch key entrypoint.sh
+	// uses to choose a binary.
+	Name string
+	// ConfigDir is the container-side config directory the config mounts
+	// target.
+	ConfigDir string
+	// ConfigFile is the container-side top-level config file, or "" if the
+	// agent has none.
+	ConfigFile string
+	// SessionsDir is the container-side session-history directory, or "" if
+	// the agent has none.
 	SessionsDir string
 }
 

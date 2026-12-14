@@ -17,6 +17,7 @@ import (
 	"github.com/spf13/pflag"
 
 	"github.com/dklassen/isolate/internal/agent"
+	"github.com/dklassen/isolate/internal/container"
 )
 
 var (
@@ -216,7 +217,7 @@ func (p Planner) now() time.Time {
 // binary (so it is not LookPath'd twice), the network mode and resolved
 // <folder> for the banner, and this run's firewall log dir, if any.
 type planned struct {
-	spec         container
+	spec         container.Spec
 	containerBin string
 	network      networkMode
 	absTarget    string
@@ -243,14 +244,14 @@ func (p Planner) Plan(req RunRequest) (planned, error) {
 		return planned{}, err
 	}
 
-	c := container{
-		image:       imageRef,
-		hostAlias:   hostAlias,
-		hostAliasIP: hostAliasIP,
-		mounts:      []mount{{absTarget, "/workspace"}},
-		memory:      req.Memory,
-		tty:         req.TTY,
-		command:     []string{agent.Name},
+	c := container.Spec{
+		Image:       container.ImageRef,
+		HostAlias:   container.HostAlias,
+		HostAliasIP: container.HostAliasIP,
+		Mounts:      []container.Mount{{Host: absTarget, Target: "/workspace"}},
+		Memory:      req.Memory,
+		TTY:         req.TTY,
+		Command:     []string{agent.Name},
 	}
 	netMode, err := parseNetworkMode(req.Network)
 	if err != nil {
@@ -262,7 +263,7 @@ func (p Planner) Plan(req RunRequest) (planned, error) {
 	if err != nil {
 		return planned{}, err
 	}
-	c.mounts = append(c.mounts, mounts...)
+	c.Mounts = append(c.Mounts, mounts...)
 
 	var runLogDir string
 	if req.FirewallLog != "" {
@@ -270,20 +271,20 @@ func (p Planner) Plan(req RunRequest) (planned, error) {
 		if err != nil {
 			return planned{}, err
 		}
-		c.mounts = append(c.mounts, mount{runLogDir, firewallLogDir})
+		c.Mounts = append(c.Mounts, container.Mount{Host: runLogDir, Target: firewallLogDir})
 	}
 	for _, sf := range req.SecretsFiles {
 		abs, err := resolveSecretsFile(sf)
 		if err != nil {
 			return planned{}, err
 		}
-		c.envFiles = append(c.envFiles, abs)
+		c.EnvFiles = append(c.EnvFiles, abs)
 	}
 
 	if req.Model != "" {
-		c.command = append(c.command, "--model", req.Model)
+		c.Command = append(c.Command, "--model", req.Model)
 	}
-	c.command = append(c.command, req.AgentArgs...)
+	c.Command = append(c.Command, req.AgentArgs...)
 
 	containerBin, err := p.lookPath("container")
 	if err != nil {
@@ -395,11 +396,11 @@ func resolveTarget(path string) (string, error) {
 // buildMounts resolves --config, --config-file, and --sessions into mounts
 // for the given agent, validating that each flag's mount point is one the
 // agent actually supports.
-func buildMounts(ag *agent.Agent, config, configFile, sessions string) ([]mount, error) {
-	var mounts []mount
+func buildMounts(ag *agent.Agent, config, configFile, sessions string) ([]container.Mount, error) {
+	var mounts []container.Mount
 	for _, m := range []struct {
 		path  string
-		mount func(*agent.Agent, string) (mount, error)
+		mount func(*agent.Agent, string) (container.Mount, error)
 	}{
 		{config, configMount},
 		{configFile, configFileMount},
@@ -417,10 +418,10 @@ func buildMounts(ag *agent.Agent, config, configFile, sessions string) ([]mount,
 	return mounts, nil
 }
 
-func configMount(agent *agent.Agent, config string) (mount, error) {
+func configMount(agent *agent.Agent, config string) (container.Mount, error) {
 	abs, err := resolveMountPath("--"+flagConfig, config)
 	if err != nil {
-		return mount{}, err
+		return container.Mount{}, err
 	}
 	// Unlike --sessions, this is not created on demand: a config
 	// directory is something the user already populated, so a typo'd
@@ -428,40 +429,40 @@ func configMount(agent *agent.Agent, config string) (mount, error) {
 	// empty config and silently lose its history and extensions.
 	info, err := os.Stat(abs)
 	if err != nil {
-		return mount{}, fmt.Errorf("--config: %w", err)
+		return container.Mount{}, fmt.Errorf("--config: %w", err)
 	}
 	if !info.IsDir() {
-		return mount{}, fmt.Errorf("--config: %s %w", abs, errNotDir)
+		return container.Mount{}, fmt.Errorf("--config: %s %w", abs, errNotDir)
 	}
-	return mount{abs, agent.ConfigDir}, nil
+	return container.Mount{Host: abs, Target: agent.ConfigDir}, nil
 }
 
-func configFileMount(agent *agent.Agent, configFile string) (mount, error) {
+func configFileMount(agent *agent.Agent, configFile string) (container.Mount, error) {
 	if agent.ConfigFile == "" {
-		return mount{}, fmt.Errorf("--config-file %w %q", errUnsupportedFlag, agent.Name)
+		return container.Mount{}, fmt.Errorf("--config-file %w %q", errUnsupportedFlag, agent.Name)
 	}
 	abs, err := resolveMountPath("--"+flagConfigFile, configFile)
 	if err != nil {
-		return mount{}, err
+		return container.Mount{}, err
 	}
 	if _, err := os.Stat(abs); err != nil {
-		return mount{}, fmt.Errorf("--config-file: %w", err)
+		return container.Mount{}, fmt.Errorf("--config-file: %w", err)
 	}
-	return mount{abs, agent.ConfigFile}, nil
+	return container.Mount{Host: abs, Target: agent.ConfigFile}, nil
 }
 
-func sessionsMount(agent *agent.Agent, sessions string) (mount, error) {
+func sessionsMount(agent *agent.Agent, sessions string) (container.Mount, error) {
 	if agent.SessionsDir == "" {
-		return mount{}, fmt.Errorf("--sessions %w %q", errUnsupportedFlag, agent.Name)
+		return container.Mount{}, fmt.Errorf("--sessions %w %q", errUnsupportedFlag, agent.Name)
 	}
 	abs, err := resolveMountPath("--"+flagSessions, sessions)
 	if err != nil {
-		return mount{}, err
+		return container.Mount{}, err
 	}
 	if err := os.MkdirAll(abs, 0o750); err != nil {
-		return mount{}, fmt.Errorf("--sessions: %w", err)
+		return container.Mount{}, fmt.Errorf("--sessions: %w", err)
 	}
-	return mount{abs, agent.SessionsDir}, nil
+	return container.Mount{Host: abs, Target: agent.SessionsDir}, nil
 }
 
 // resolveMountPath returns the absolute form of a host path to mount,

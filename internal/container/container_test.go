@@ -1,4 +1,4 @@
-package main
+package container
 
 import (
 	"os"
@@ -7,11 +7,17 @@ import (
 	"testing"
 )
 
+// hostOnlyNetwork is opaque spec data for these tests: the container
+// package passes a network name through verbatim and never interprets it.
+// The production constant lives with the network modes, which this package
+// must not import.
+const hostOnlyNetwork = "isolate-host-only"
+
 func TestImageListContains(t *testing.T) {
 	// ImageRef's name without the tag; checkImage and this test both
 	// parameterize against the same constant, so pin the tag logic here
 	// against a fixed reference.
-	name, _, _ := strings.Cut(imageRef, ":")
+	name, _, _ := strings.Cut(ImageRef, ":")
 
 	tests := []struct {
 		name     string
@@ -19,7 +25,7 @@ func TestImageListContains(t *testing.T) {
 		contains bool
 	}{{
 		name:     "exact name:tag among other images",
-		list:     "foo:latest\n" + imageRef + "\nnode:20\n",
+		list:     "foo:latest\n" + ImageRef + "\nnode:20\n",
 		contains: true,
 	}, {
 		name:     "bare name line when the list omits tags",
@@ -27,7 +33,7 @@ func TestImageListContains(t *testing.T) {
 		contains: true,
 	}, {
 		name:     "line is trimmed before matching",
-		list:     "   " + imageRef + "  \n",
+		list:     "   " + ImageRef + "  \n",
 		contains: true,
 	}, {
 		name: "stale tag does not satisfy",
@@ -48,9 +54,9 @@ func TestImageListContains(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			got := imageListContains(tt.list, imageRef)
+			got := imageListContains(tt.list, ImageRef)
 			if got != tt.contains {
-				t.Fatalf("imageListContains(%q, %q) = %v, want %v", tt.list, imageRef, got, tt.contains)
+				t.Fatalf("imageListContains(%q, %q) = %v, want %v", tt.list, ImageRef, got, tt.contains)
 			}
 		})
 	}
@@ -96,57 +102,57 @@ func resolverFile(domain, ip string) string {
 }
 
 func TestResolverLocalhost(t *testing.T) {
-	if got := resolverLocalhost(resolverFile(hostAlias, hostAliasIP)); got != hostAliasIP {
-		t.Fatalf("resolverLocalhost() = %q, want %q", got, hostAliasIP)
+	if got := resolverLocalhost(resolverFile(HostAlias, HostAliasIP)); got != HostAliasIP {
+		t.Fatalf("resolverLocalhost() = %q, want %q", got, HostAliasIP)
 	}
-	if got := resolverLocalhost(resolverFile(hostAlias, "")); got != "" {
+	if got := resolverLocalhost(resolverFile(HostAlias, "")); got != "" {
 		t.Fatalf("resolverLocalhost() without --localhost = %q, want \"\"", got)
 	}
 }
 
 func TestCheckHostAlias(t *testing.T) {
 	// registered writes the resolver file `container system dns create`
-	// would for hostAlias into a fresh resolver directory.
+	// would for HostAlias into a fresh resolver directory.
 	registered := func(t *testing.T, ip string) appleRuntime {
 		t.Helper()
 		a := appleRuntime{resolverPrefix: t.TempDir() + "/"}
-		if err := os.WriteFile(a.resolverPrefix+hostAlias, []byte(resolverFile(hostAlias, ip)), 0o600); err != nil {
+		if err := os.WriteFile(a.resolverPrefix+HostAlias, []byte(resolverFile(HostAlias, ip)), 0o600); err != nil {
 			t.Fatal(err)
 		}
 		return a
 	}
 
 	t.Run("registered with the container's address passes", func(t *testing.T) {
-		if err := registered(t, hostAliasIP).checkHostAlias(hostAlias, hostAliasIP); err != nil {
+		if err := registered(t, HostAliasIP).checkHostAlias(HostAlias, HostAliasIP); err != nil {
 			t.Fatalf("unexpected error: %v", err)
 		}
 	})
 
 	t.Run("not registered fails", func(t *testing.T) {
 		a := appleRuntime{resolverPrefix: t.TempDir() + "/"}
-		if err := a.checkHostAlias(hostAlias, hostAliasIP); err == nil {
+		if err := a.checkHostAlias(HostAlias, HostAliasIP); err == nil {
 			t.Fatal("expected error, got nil")
 		}
 	})
 
 	t.Run("registered with another address fails", func(t *testing.T) {
-		if err := registered(t, "198.51.100.1").checkHostAlias(hostAlias, hostAliasIP); err == nil {
+		if err := registered(t, "198.51.100.1").checkHostAlias(HostAlias, HostAliasIP); err == nil {
 			t.Fatal("expected error, got nil")
 		}
 	})
 
 	t.Run("registered without --localhost fails", func(t *testing.T) {
-		if err := registered(t, "").checkHostAlias(hostAlias, hostAliasIP); err == nil {
+		if err := registered(t, "").checkHostAlias(HostAlias, HostAliasIP); err == nil {
 			t.Fatal("expected error, got nil")
 		}
 	})
 
 	t.Run("unreadable resolver fails", func(t *testing.T) {
 		a := appleRuntime{resolverPrefix: t.TempDir() + "/"}
-		if err := os.Mkdir(a.resolverPrefix+hostAlias, 0o700); err != nil {
+		if err := os.Mkdir(a.resolverPrefix+HostAlias, 0o700); err != nil {
 			t.Fatal(err)
 		}
-		if err := a.checkHostAlias(hostAlias, hostAliasIP); err == nil {
+		if err := a.checkHostAlias(HostAlias, HostAliasIP); err == nil {
 			t.Fatal("expected error, got nil")
 		}
 	})
@@ -155,24 +161,24 @@ func TestCheckHostAlias(t *testing.T) {
 func TestAppleRuntimeRunArgs(t *testing.T) {
 	tests := []struct {
 		name string
-		c    container
+		c    Spec
 		want []string
 	}{{
 		name: "minimal container without a terminal",
-		c:    container{image: imageRef},
-		want: []string{"run", "--rm", "-i", imageRef},
+		c:    Spec{Image: ImageRef},
+		want: []string{"run", "--rm", "-i", ImageRef},
 	}, {
 		name: "every field",
-		c: container{
-			image:    imageRef,
-			network:  hostOnlyNetwork,
-			caps:     []string{"NET_ADMIN"},
-			env:      []string{"A=1"},
-			envFiles: []string{"/secrets.env"},
-			mounts:   []mount{{"/src", "/workspace"}, {"/cfg", "/home/agent/.pi"}},
-			memory:   "4g",
-			tty:      true,
-			command:  []string{"pi", "--model", "m"},
+		c: Spec{
+			Image:    ImageRef,
+			Network:  hostOnlyNetwork,
+			Caps:     []string{"NET_ADMIN"},
+			Env:      []string{"A=1"},
+			EnvFiles: []string{"/secrets.env"},
+			Mounts:   []Mount{{Host: "/src", Target: "/workspace"}, {Host: "/cfg", Target: "/home/agent/.pi"}},
+			Memory:   "4g",
+			TTY:      true,
+			Command:  []string{"pi", "--model", "m"},
 		},
 		want: []string{
 			"run", "--rm", "-it",
@@ -182,7 +188,7 @@ func TestAppleRuntimeRunArgs(t *testing.T) {
 			"--env", "A=1",
 			"--env-file", "/secrets.env",
 			"--memory", "4g",
-			imageRef, "pi", "--model", "m",
+			ImageRef, "pi", "--model", "m",
 		},
 	}}
 

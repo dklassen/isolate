@@ -10,6 +10,8 @@ import (
 
 	"github.com/spf13/cobra"
 	"github.com/spf13/pflag"
+
+	"github.com/dklassen/isolate/internal/container"
 )
 
 // runFlags bundles the `isolate run` CLI.
@@ -103,7 +105,7 @@ func runCmd(rf *runFlags, folder string, agentArgs []string) {
 	pl, err := Planner{}.Plan(req)
 	must(err)
 
-	var runtime containerRuntime = newAppleRuntime(pl.containerBin)
+	var runtime container.Runtime = container.NewAppleRuntime(pl.containerBin)
 	must(runtime.Check(ctx, pl.spec))
 
 	fmt.Println("--- Container Sandbox Active ---")

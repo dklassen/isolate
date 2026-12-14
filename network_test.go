@@ -4,6 +4,8 @@ import (
 	"reflect"
 	"strconv"
 	"testing"
+
+	"github.com/dklassen/isolate/internal/container"
 )
 
 func TestParseNetworkModeRoundTrips(t *testing.T) {
@@ -33,26 +35,26 @@ func TestNetworkDefaultsToOllama(t *testing.T) {
 }
 
 func TestNetworkModeApply(t *testing.T) {
-	base := container{hostAlias: hostAlias, hostAliasIP: hostAliasIP}
-	egress := "ISOLATE_EGRESS=" + hostAlias + "=" + hostAliasIP + ":" + strconv.Itoa(ollamaPort)
+	base := container.Spec{HostAlias: container.HostAlias, HostAliasIP: container.HostAliasIP}
+	egress := "ISOLATE_EGRESS=" + container.HostAlias + "=" + container.HostAliasIP + ":" + strconv.Itoa(ollamaPort)
 
 	tests := []struct {
 		mode networkMode
-		want container
+		want container.Spec
 	}{{
 		mode: networkOpen,
 		want: base,
 	}, {
 		mode: networkHost,
-		want: container{hostAlias: hostAlias, hostAliasIP: hostAliasIP, network: hostOnlyNetwork},
+		want: container.Spec{HostAlias: container.HostAlias, HostAliasIP: container.HostAliasIP, Network: hostOnlyNetwork},
 	}, {
 		mode: networkOllama,
-		want: container{
-			hostAlias:   hostAlias,
-			hostAliasIP: hostAliasIP,
-			network:     hostOnlyNetwork,
-			caps:        []string{"NET_ADMIN"},
-			env:         []string{egress},
+		want: container.Spec{
+			HostAlias:   container.HostAlias,
+			HostAliasIP: container.HostAliasIP,
+			Network:     hostOnlyNetwork,
+			Caps:        []string{"NET_ADMIN"},
+			Env:         []string{egress},
 		},
 	}}
 

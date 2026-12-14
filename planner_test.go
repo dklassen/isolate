@@ -18,6 +18,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/dklassen/isolate/internal/agent"
+	"github.com/dklassen/isolate/internal/container"
 )
 
 // buildRequestFromArgs runs args through the same wiring newRunCmd uses
@@ -38,7 +39,7 @@ func buildRequestFromArgs(t *testing.T, args []string) (RunRequest, error) {
 		req, reqErr = buildRequest(rf, folder[0], agentArgs)
 	}
 	if err := cmd.Execute(); err != nil {
-		return RunRequest{}, fmt.Errorf("execute run command: %w", err)
+		return RunRequest{}, fmt.Errorf("execute run Command: %w", err)
 	}
 	return req, reqErr
 }
@@ -216,47 +217,47 @@ func TestPlan(t *testing.T) {
 	okLookPath := func(string) (string, error) { return "/usr/bin/container", nil }
 	missingBin := func(string) (string, error) { return "", exec.ErrNotFound }
 	fixedNow := func() time.Time { return time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC) }
-	ollamaEgress := "ISOLATE_EGRESS=" + hostAlias + "=" + hostAliasIP + ":" + strconv.Itoa(ollamaPort)
+	ollamaEgress := "ISOLATE_EGRESS=" + container.HostAlias + "=" + container.HostAliasIP + ":" + strconv.Itoa(ollamaPort)
 
 	tests := []struct {
 		name     string
 		req      RunRequest
 		lookPath func(string) (string, error)
-		want     *container // non-nil: deep-compare the whole spec
-		wantErr  error      // errors.Is target
-		wantMsg  string     // non-empty: err must contain this exact substring
-		check    func(t *testing.T, req RunRequest, c container)
+		want     *container.Spec // non-nil: deep-compare the whole spec
+		wantErr  error           // errors.Is target
+		wantMsg  string          // non-empty: err must contain this exact substring
+		check    func(t *testing.T, req RunRequest, c container.Spec)
 	}{{
 		name: "minimal pi run",
 		req: RunRequest{
 			Folder: folder, Agent: "pi", Network: networkOllama.String(), Memory: "4g",
 		},
-		want: &container{
-			image:       imageRef,
-			hostAlias:   hostAlias,
-			hostAliasIP: hostAliasIP,
-			network:     hostOnlyNetwork,
-			caps:        []string{"NET_ADMIN"},
-			env:         []string{ollamaEgress},
-			mounts:      []mount{{resolvedFolder, "/workspace"}},
-			memory:      "4g",
-			command:     []string{"pi"},
+		want: &container.Spec{
+			Image:       container.ImageRef,
+			HostAlias:   container.HostAlias,
+			HostAliasIP: container.HostAliasIP,
+			Network:     hostOnlyNetwork,
+			Caps:        []string{"NET_ADMIN"},
+			Env:         []string{ollamaEgress},
+			Mounts:      []container.Mount{{Host: resolvedFolder, Target: "/workspace"}},
+			Memory:      "4g",
+			Command:     []string{"pi"},
 		},
 	}, {
 		name: "claude mounts its config file",
 		req: RunRequest{
 			Folder: folder, Agent: "claude", Network: networkOpen.String(), Memory: "4g", ConfigFile: claudeJSON,
 		},
-		want: &container{
-			image:       imageRef,
-			hostAlias:   hostAlias,
-			hostAliasIP: hostAliasIP,
-			mounts: []mount{
-				{resolvedFolder, "/workspace"},
-				{claudeJSON, claude.ConfigFile},
+		want: &container.Spec{
+			Image:       container.ImageRef,
+			HostAlias:   container.HostAlias,
+			HostAliasIP: container.HostAliasIP,
+			Mounts: []container.Mount{
+				{Host: resolvedFolder, Target: "/workspace"},
+				{Host: claudeJSON, Target: claude.ConfigFile},
 			},
-			memory:  "4g",
-			command: []string{"claude"},
+			Memory:  "4g",
+			Command: []string{"claude"},
 		},
 	}, {
 		name: "pi mounts and creates its sessions dir",
@@ -264,18 +265,18 @@ func TestPlan(t *testing.T) {
 			Folder: folder, Agent: "pi", Network: networkOpen.String(), Memory: "4g",
 			Sessions: filepath.Join(dir, "sessions"),
 		},
-		want: &container{
-			image:       imageRef,
-			hostAlias:   hostAlias,
-			hostAliasIP: hostAliasIP,
-			mounts: []mount{
-				{resolvedFolder, "/workspace"},
-				{filepath.Join(dir, "sessions"), pi.SessionsDir},
+		want: &container.Spec{
+			Image:       container.ImageRef,
+			HostAlias:   container.HostAlias,
+			HostAliasIP: container.HostAliasIP,
+			Mounts: []container.Mount{
+				{Host: resolvedFolder, Target: "/workspace"},
+				{Host: filepath.Join(dir, "sessions"), Target: pi.SessionsDir},
 			},
-			memory:  "4g",
-			command: []string{"pi"},
+			Memory:  "4g",
+			Command: []string{"pi"},
 		},
-		check: func(t *testing.T, _ RunRequest, c container) {
+		check: func(t *testing.T, _ RunRequest, c container.Spec) {
 			t.Helper()
 			if _, err := os.Stat(filepath.Join(dir, "sessions")); err != nil {
 				t.Fatalf("sessions dir was not created: %v", err)
@@ -319,13 +320,13 @@ func TestPlan(t *testing.T) {
 			Folder: folder, Agent: "pi", Network: networkOllama.String(), Memory: "4g", FirewallLog: fwParent,
 		},
 		lookPath: okLookPath,
-		check: func(t *testing.T, req RunRequest, c container) {
+		check: func(t *testing.T, req RunRequest, c container.Spec) {
 			t.Helper()
-			last := c.mounts[len(c.mounts)-1]
-			if last.target != firewallLogDir {
-				t.Fatalf("last mount target = %q, want %q", last.target, firewallLogDir)
+			last := c.Mounts[len(c.Mounts)-1]
+			if last.Target != firewallLogDir {
+				t.Fatalf("last mount target = %q, want %q", last.Target, firewallLogDir)
 			}
-			if _, err := os.Stat(last.host); err != nil {
+			if _, err := os.Stat(last.Host); err != nil {
 				t.Fatalf("run log dir was not created: %v", err)
 			}
 			// The same injected clock must not reuse the dir name: the
@@ -334,9 +335,9 @@ func TestPlan(t *testing.T) {
 			if err != nil {
 				t.Fatalf("second Plan: %v", err)
 			}
-			second := again.spec.mounts[len(again.spec.mounts)-1]
-			if second.host == last.host {
-				t.Fatalf("two runs with the same clock shared %q", last.host)
+			second := again.spec.Mounts[len(again.spec.Mounts)-1]
+			if second.Host == last.Host {
+				t.Fatalf("two runs with the same clock shared %q", last.Host)
 			}
 		},
 	}, {
@@ -345,14 +346,14 @@ func TestPlan(t *testing.T) {
 			Folder: folder, Agent: "pi", Network: networkOpen.String(), Memory: "4g",
 			SecretsFiles: []string{secrets},
 		},
-		want: &container{
-			image:       imageRef,
-			hostAlias:   hostAlias,
-			hostAliasIP: hostAliasIP,
-			envFiles:    []string{secrets},
-			mounts:      []mount{{resolvedFolder, "/workspace"}},
-			memory:      "4g",
-			command:     []string{"pi"},
+		want: &container.Spec{
+			Image:       container.ImageRef,
+			HostAlias:   container.HostAlias,
+			HostAliasIP: container.HostAliasIP,
+			EnvFiles:    []string{secrets},
+			Mounts:      []container.Mount{{Host: resolvedFolder, Target: "/workspace"}},
+			Memory:      "4g",
+			Command:     []string{"pi"},
 		},
 	}, {
 		name: "model and agent args order the command",
@@ -360,11 +361,11 @@ func TestPlan(t *testing.T) {
 			Folder: folder, Agent: "pi", Network: networkOpen.String(), Memory: "4g",
 			Model: "ollama/qwen3-coder:30b", AgentArgs: []string{"--resume", "-x"},
 		},
-		check: func(t *testing.T, _ RunRequest, c container) {
+		check: func(t *testing.T, _ RunRequest, c container.Spec) {
 			t.Helper()
 			want := []string{"pi", "--model", "ollama/qwen3-coder:30b", "--resume", "-x"}
-			if !slices.Equal(c.command, want) {
-				t.Fatalf("command = %v, want %v", c.command, want)
+			if !slices.Equal(c.Command, want) {
+				t.Fatalf("command = %v, want %v", c.Command, want)
 			}
 		},
 	}, {
@@ -377,20 +378,20 @@ func TestPlan(t *testing.T) {
 		req: RunRequest{
 			Folder: folder, Agent: "pi", Network: networkOllama.String(), Memory: "4g", ProfilePath: profileFull,
 		},
-		want: &container{
-			image:       imageRef,
-			hostAlias:   hostAlias,
-			hostAliasIP: hostAliasIP,
-			network:     hostOnlyNetwork,
-			caps:        []string{"NET_ADMIN"},
-			env:         []string{ollamaEgress},
-			mounts: []mount{
-				{resolvedFolder, "/workspace"},
-				{filepath.Join(profDir, "config"), claude.ConfigDir},
+		want: &container.Spec{
+			Image:       container.ImageRef,
+			HostAlias:   container.HostAlias,
+			HostAliasIP: container.HostAliasIP,
+			Network:     hostOnlyNetwork,
+			Caps:        []string{"NET_ADMIN"},
+			Env:         []string{ollamaEgress},
+			Mounts: []container.Mount{
+				{Host: resolvedFolder, Target: "/workspace"},
+				{Host: filepath.Join(profDir, "config"), Target: claude.ConfigDir},
 			},
-			envFiles: []string{filepath.Join(profDir, "a.env"), secrets},
-			memory:   "4g",
-			command:  []string{"claude", "--model", "ollama/qwen3-coder:30b"},
+			EnvFiles: []string{filepath.Join(profDir, "a.env"), secrets},
+			Memory:   "4g",
+			Command:  []string{"claude", "--model", "ollama/qwen3-coder:30b"},
 		},
 	}, {
 		name: "cli --agent overrides the profile",
@@ -398,10 +399,10 @@ func TestPlan(t *testing.T) {
 			Folder: folder, Agent: "claude", Network: networkOpen.String(), Memory: "4g",
 			ProfilePath: profileFull, Set: RunRequestSet{Agent: true},
 		},
-		check: func(t *testing.T, _ RunRequest, c container) {
+		check: func(t *testing.T, _ RunRequest, c container.Spec) {
 			t.Helper()
-			if c.command[0] != "claude" {
-				t.Fatalf("command = %v, want the CLI --agent claude to win over the profile", c.command)
+			if c.Command[0] != "claude" {
+				t.Fatalf("command = %v, want the CLI --agent claude to win over the profile", c.Command)
 			}
 		},
 	}, {
@@ -409,10 +410,10 @@ func TestPlan(t *testing.T) {
 		req: RunRequest{
 			Folder: folder, Agent: "pi", Network: networkOpen.String(), Memory: "4g", ProfilePath: profileFull,
 		},
-		check: func(t *testing.T, _ RunRequest, c container) {
+		check: func(t *testing.T, _ RunRequest, c container.Spec) {
 			t.Helper()
-			if c.memory != "4g" {
-				t.Fatalf("memory = %q, want the 4g flag default the profile must not clobber", c.memory)
+			if c.Memory != "4g" {
+				t.Fatalf("memory = %q, want the 4g flag default the profile must not clobber", c.Memory)
 			}
 		},
 	}, {
@@ -423,10 +424,10 @@ func TestPlan(t *testing.T) {
 			SecretsFiles: []string{secrets},
 			Set:          RunRequestSet{SecretsFiles: true},
 		},
-		check: func(t *testing.T, _ RunRequest, c container) {
+		check: func(t *testing.T, _ RunRequest, c container.Spec) {
 			t.Helper()
-			if want := []string{secrets}; !slices.Equal(c.envFiles, want) {
-				t.Fatalf("envFiles = %v, want %v (no append, no merge)", c.envFiles, want)
+			if want := []string{secrets}; !slices.Equal(c.EnvFiles, want) {
+				t.Fatalf("envFiles = %v, want %v (no append, no merge)", c.EnvFiles, want)
 			}
 		},
 	}, {
@@ -434,15 +435,15 @@ func TestPlan(t *testing.T) {
 		req: RunRequest{
 			Folder: folder, Agent: "pi", Network: networkOpen.String(), Memory: "4g", ProfilePath: profileFull,
 		},
-		check: func(t *testing.T, _ RunRequest, c container) {
+		check: func(t *testing.T, _ RunRequest, c container.Spec) {
 			t.Helper()
-			if want := filepath.Join(profDir, "a.env"); c.envFiles[0] != want {
-				t.Fatalf("envFiles[0] = %q, want %q (relative to the profile)", c.envFiles[0], want)
+			if want := filepath.Join(profDir, "a.env"); c.EnvFiles[0] != want {
+				t.Fatalf("envFiles[0] = %q, want %q (relative to the profile)", c.EnvFiles[0], want)
 			}
 			var configHost string
-			for _, m := range c.mounts {
-				if m.target == claude.ConfigDir {
-					configHost = m.host
+			for _, m := range c.Mounts {
+				if m.Target == claude.ConfigDir {
+					configHost = m.Host
 				}
 			}
 			if want := filepath.Join(profDir, "config"); configHost != want {

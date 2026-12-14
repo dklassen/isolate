@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
+
+	"github.com/dklassen/isolate/internal/container"
 )
 
 const (
@@ -50,14 +52,14 @@ func parseNetworkMode(s string) (networkMode, error) {
 }
 
 // apply puts c in mode m.
-func (m networkMode) apply(c *container) {
+func (m networkMode) apply(c *container.Spec) {
 	if m != networkOpen {
-		c.network = hostOnlyNetwork
+		c.Network = hostOnlyNetwork
 	}
 	if m == networkOllama {
 		// entrypoint.sh needs NET_ADMIN to install the firewall, then drops
 		// it before starting the agent so the agent can't remove the rules.
-		c.caps = append(c.caps, "NET_ADMIN")
-		c.env = append(c.env, "ISOLATE_EGRESS="+c.hostAlias+"="+c.hostAliasIP+":"+strconv.Itoa(ollamaPort))
+		c.Caps = append(c.Caps, "NET_ADMIN")
+		c.Env = append(c.Env, "ISOLATE_EGRESS="+c.HostAlias+"="+c.HostAliasIP+":"+strconv.Itoa(ollamaPort))
 	}
 }
