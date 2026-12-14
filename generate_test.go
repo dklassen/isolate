@@ -5,6 +5,8 @@ import (
 	"os"
 	"strings"
 	"testing"
+
+	"github.com/dklassen/isolate/internal/network"
 )
 
 func TestUlogdConfIsGenerated(t *testing.T) {
@@ -26,7 +28,7 @@ func TestContainerfileCreatesFirewallLogDir(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if want := "install -d -m 700 " + firewallLogDir + "\n"; !strings.Contains(string(containerfile), want) {
-		t.Fatalf("assets/Containerfile must create firewallLogDir: missing %q", want)
+	if want := "install -d -m 700 " + network.FirewallLogDir + "\n"; !strings.Contains(string(containerfile), want) {
+		t.Fatalf("assets/Containerfile must create the firewall log dir: missing %q", want)
 	}
 }

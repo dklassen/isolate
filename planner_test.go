@@ -10,7 +10,6 @@ import (
 	"path/filepath"
 	"reflect"
 	"slices"
-	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -19,6 +18,7 @@ import (
 
 	"github.com/dklassen/isolate/internal/agent"
 	"github.com/dklassen/isolate/internal/container"
+	"github.com/dklassen/isolate/internal/network"
 )
 
 // buildRequestFromArgs runs args through the same wiring newRunCmd uses
@@ -101,7 +101,7 @@ func TestBuildRequestRoundTripsEveryField(t *testing.T) {
 		"--profile", "assets/profiles/strict.json",
 		"--agent", "claude",
 		"--model", "ollama/qwen3-coder:30b",
-		"--network", networkOpen.String(),
+		"--network", network.Open.String(),
 		"--config", "assets/claude/config",
 		"--config-file", "claude.json",
 		"--sessions", "sessions",
@@ -120,7 +120,7 @@ func TestBuildRequestRoundTripsEveryField(t *testing.T) {
 		Folder:       ".",
 		Agent:        "claude",
 		Model:        "ollama/qwen3-coder:30b",
-		Network:      networkOpen.String(),
+		Network:      network.Open.String(),
 		Config:       "assets/claude/config",
 		ConfigFile:   "claude.json",
 		Sessions:     "sessions",
@@ -217,7 +217,9 @@ func TestPlan(t *testing.T) {
 	okLookPath := func(string) (string, error) { return "/usr/bin/container", nil }
 	missingBin := func(string) (string, error) { return "", exec.ErrNotFound }
 	fixedNow := func() time.Time { return time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC) }
-	ollamaEgress := "ISOLATE_EGRESS=" + container.HostAlias + "=" + container.HostAliasIP + ":" + strconv.Itoa(ollamaPort)
+	// 11434 is Ollama's port, which internal/network keeps unexported;
+	// pinning the literal here keeps the egress contract honest.
+	ollamaEgress := "ISOLATE_EGRESS=" + container.HostAlias + "=" + container.HostAliasIP + ":11434"
 
 	tests := []struct {
 		name     string
@@ -230,13 +232,13 @@ func TestPlan(t *testing.T) {
 	}{{
 		name: "minimal pi run",
 		req: RunRequest{
-			Folder: folder, Agent: "pi", Network: networkOllama.String(), Memory: "4g",
+			Folder: folder, Agent: "pi", Network: network.Ollama.String(), Memory: "4g",
 		},
 		want: &container.Spec{
 			Image:       container.ImageRef,
 			HostAlias:   container.HostAlias,
 			HostAliasIP: container.HostAliasIP,
-			Network:     hostOnlyNetwork,
+			Network:     network.HostOnlyNetwork,
 			Caps:        []string{"NET_ADMIN"},
 			Env:         []string{ollamaEgress},
 			Mounts:      []container.Mount{{Host: resolvedFolder, Target: "/workspace"}},
@@ -246,7 +248,7 @@ func TestPlan(t *testing.T) {
 	}, {
 		name: "claude mounts its config file",
 		req: RunRequest{
-			Folder: folder, Agent: "claude", Network: networkOpen.String(), Memory: "4g", ConfigFile: claudeJSON,
+			Folder: folder, Agent: "claude", Network: network.Open.String(), Memory: "4g", ConfigFile: claudeJSON,
 		},
 		want: &container.Spec{
 			Image:       container.ImageRef,
@@ -262,7 +264,7 @@ func TestPlan(t *testing.T) {
 	}, {
 		name: "pi mounts and creates its sessions dir",
 		req: RunRequest{
-			Folder: folder, Agent: "pi", Network: networkOpen.String(), Memory: "4g",
+			Folder: folder, Agent: "pi", Network: network.Open.String(), Memory: "4g",
 			Sessions: filepath.Join(dir, "sessions"),
 		},
 		want: &container.Spec{
@@ -284,47 +286,47 @@ func TestPlan(t *testing.T) {
 		},
 	}, {
 		name:    "pi rejects config-file",
-		req:     RunRequest{Folder: folder, Agent: "pi", Network: networkOpen.String(), ConfigFile: claudeJSON},
+		req:     RunRequest{Folder: folder, Agent: "pi", Network: network.Open.String(), ConfigFile: claudeJSON},
 		wantErr: errUnsupportedFlag,
 	}, {
 		name:    "claude rejects sessions",
-		req:     RunRequest{Folder: folder, Agent: "claude", Network: networkOpen.String(), Sessions: filepath.Join(dir, "sessions")},
+		req:     RunRequest{Folder: folder, Agent: "claude", Network: network.Open.String(), Sessions: filepath.Join(dir, "sessions")},
 		wantErr: errUnsupportedFlag,
 	}, {
 		name:    "missing config-file is rejected",
-		req:     RunRequest{Folder: folder, Agent: "claude", Network: networkOpen.String(), ConfigFile: filepath.Join(dir, "missing.json")},
+		req:     RunRequest{Folder: folder, Agent: "claude", Network: network.Open.String(), ConfigFile: filepath.Join(dir, "missing.json")},
 		wantErr: iofs.ErrNotExist,
 	}, {
 		name:    "missing config dir",
-		req:     RunRequest{Folder: folder, Agent: "pi", Network: networkOpen.String(), Config: filepath.Join(dir, "nope")},
+		req:     RunRequest{Folder: folder, Agent: "pi", Network: network.Open.String(), Config: filepath.Join(dir, "nope")},
 		wantErr: iofs.ErrNotExist,
 	}, {
 		name:    "config path is not a directory",
-		req:     RunRequest{Folder: folder, Agent: "pi", Network: networkOpen.String(), Config: claudeJSON},
+		req:     RunRequest{Folder: folder, Agent: "pi", Network: network.Open.String(), Config: claudeJSON},
 		wantErr: errNotDir,
 	}, {
 		name:    "colon in mount path",
-		req:     RunRequest{Folder: folder, Agent: "pi", Network: networkOpen.String(), Config: filepath.Join(dir, "config:bad")},
+		req:     RunRequest{Folder: folder, Agent: "pi", Network: network.Open.String(), Config: filepath.Join(dir, "config:bad")},
 		wantErr: errBadMountPath,
 	}, {
 		name:    "firewall-log parent missing",
-		req:     RunRequest{Folder: folder, Agent: "pi", Network: networkOpen.String(), FirewallLog: filepath.Join(dir, "nofirewall")},
+		req:     RunRequest{Folder: folder, Agent: "pi", Network: network.Open.String(), FirewallLog: filepath.Join(dir, "nofirewall")},
 		wantErr: errDirMissing,
 	}, {
 		name:    "firewall-log parent is a file",
-		req:     RunRequest{Folder: folder, Agent: "pi", Network: networkOpen.String(), FirewallLog: plainFile},
+		req:     RunRequest{Folder: folder, Agent: "pi", Network: network.Open.String(), FirewallLog: plainFile},
 		wantErr: errNotDir,
 	}, {
 		name: "firewall-log dir is mounted and unique per run",
 		req: RunRequest{
-			Folder: folder, Agent: "pi", Network: networkOllama.String(), Memory: "4g", FirewallLog: fwParent,
+			Folder: folder, Agent: "pi", Network: network.Ollama.String(), Memory: "4g", FirewallLog: fwParent,
 		},
 		lookPath: okLookPath,
 		check: func(t *testing.T, req RunRequest, c container.Spec) {
 			t.Helper()
 			last := c.Mounts[len(c.Mounts)-1]
-			if last.Target != firewallLogDir {
-				t.Fatalf("last mount target = %q, want %q", last.Target, firewallLogDir)
+			if last.Target != network.FirewallLogDir {
+				t.Fatalf("last mount target = %q, want %q", last.Target, network.FirewallLogDir)
 			}
 			if _, err := os.Stat(last.Host); err != nil {
 				t.Fatalf("run log dir was not created: %v", err)
@@ -343,7 +345,7 @@ func TestPlan(t *testing.T) {
 	}, {
 		name: "secrets files resolve to env files",
 		req: RunRequest{
-			Folder: folder, Agent: "pi", Network: networkOpen.String(), Memory: "4g",
+			Folder: folder, Agent: "pi", Network: network.Open.String(), Memory: "4g",
 			SecretsFiles: []string{secrets},
 		},
 		want: &container.Spec{
@@ -358,7 +360,7 @@ func TestPlan(t *testing.T) {
 	}, {
 		name: "model and agent args order the command",
 		req: RunRequest{
-			Folder: folder, Agent: "pi", Network: networkOpen.String(), Memory: "4g",
+			Folder: folder, Agent: "pi", Network: network.Open.String(), Memory: "4g",
 			Model: "ollama/qwen3-coder:30b", AgentArgs: []string{"--resume", "-x"},
 		},
 		check: func(t *testing.T, _ RunRequest, c container.Spec) {
@@ -370,19 +372,19 @@ func TestPlan(t *testing.T) {
 		},
 	}, {
 		name:     "missing container binary",
-		req:      RunRequest{Folder: folder, Agent: "pi", Network: networkOpen.String()},
+		req:      RunRequest{Folder: folder, Agent: "pi", Network: network.Open.String()},
 		lookPath: missingBin,
 		wantErr:  errNoContainerBin,
 	}, {
 		name: "profile sets agent, model, config, and secrets-file when the command line leaves them unset",
 		req: RunRequest{
-			Folder: folder, Agent: "pi", Network: networkOllama.String(), Memory: "4g", ProfilePath: profileFull,
+			Folder: folder, Agent: "pi", Network: network.Ollama.String(), Memory: "4g", ProfilePath: profileFull,
 		},
 		want: &container.Spec{
 			Image:       container.ImageRef,
 			HostAlias:   container.HostAlias,
 			HostAliasIP: container.HostAliasIP,
-			Network:     hostOnlyNetwork,
+			Network:     network.HostOnlyNetwork,
 			Caps:        []string{"NET_ADMIN"},
 			Env:         []string{ollamaEgress},
 			Mounts: []container.Mount{
@@ -396,7 +398,7 @@ func TestPlan(t *testing.T) {
 	}, {
 		name: "cli --agent overrides the profile",
 		req: RunRequest{
-			Folder: folder, Agent: "claude", Network: networkOpen.String(), Memory: "4g",
+			Folder: folder, Agent: "claude", Network: network.Open.String(), Memory: "4g",
 			ProfilePath: profileFull, Set: RunRequestSet{Agent: true},
 		},
 		check: func(t *testing.T, _ RunRequest, c container.Spec) {
@@ -408,7 +410,7 @@ func TestPlan(t *testing.T) {
 	}, {
 		name: "profile omitting memory leaves the 4g flag default",
 		req: RunRequest{
-			Folder: folder, Agent: "pi", Network: networkOpen.String(), Memory: "4g", ProfilePath: profileFull,
+			Folder: folder, Agent: "pi", Network: network.Open.String(), Memory: "4g", ProfilePath: profileFull,
 		},
 		check: func(t *testing.T, _ RunRequest, c container.Spec) {
 			t.Helper()
@@ -419,7 +421,7 @@ func TestPlan(t *testing.T) {
 	}, {
 		name: "cli --secrets-file replaces the profile's array wholesale",
 		req: RunRequest{
-			Folder: folder, Agent: "pi", Network: networkOpen.String(), Memory: "4g",
+			Folder: folder, Agent: "pi", Network: network.Open.String(), Memory: "4g",
 			ProfilePath:  profileFull,
 			SecretsFiles: []string{secrets},
 			Set:          RunRequestSet{SecretsFiles: true},
@@ -433,7 +435,7 @@ func TestPlan(t *testing.T) {
 	}, {
 		name: "relative profile paths resolve against the profile file's directory",
 		req: RunRequest{
-			Folder: folder, Agent: "pi", Network: networkOpen.String(), Memory: "4g", ProfilePath: profileFull,
+			Folder: folder, Agent: "pi", Network: network.Open.String(), Memory: "4g", ProfilePath: profileFull,
 		},
 		check: func(t *testing.T, _ RunRequest, c container.Spec) {
 			t.Helper()
@@ -452,12 +454,12 @@ func TestPlan(t *testing.T) {
 		},
 	}, {
 		name:    "unknown profile key is rejected by name",
-		req:     RunRequest{Folder: folder, Agent: "pi", Network: networkOpen.String(), ProfilePath: profileTypo},
+		req:     RunRequest{Folder: folder, Agent: "pi", Network: network.Open.String(), ProfilePath: profileTypo},
 		wantErr: nil,
 		wantMsg: "netwrok", //nolint:misspell // the misspelled key is the test input
 	}, {
 		name:    "missing profile file error wording is preserved",
-		req:     RunRequest{Folder: folder, Agent: "pi", Network: networkOpen.String(), ProfilePath: missingProfile},
+		req:     RunRequest{Folder: folder, Agent: "pi", Network: network.Open.String(), ProfilePath: missingProfile},
 		wantErr: iofs.ErrNotExist,
 		wantMsg: "--profile: open ",
 	}}

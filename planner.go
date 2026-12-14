@@ -18,6 +18,7 @@ import (
 
 	"github.com/dklassen/isolate/internal/agent"
 	"github.com/dklassen/isolate/internal/container"
+	"github.com/dklassen/isolate/internal/network"
 )
 
 var (
@@ -219,7 +220,7 @@ func (p Planner) now() time.Time {
 type planned struct {
 	spec         container.Spec
 	containerBin string
-	network      networkMode
+	network      network.Mode
 	absTarget    string
 	runLogDir    string
 }
@@ -253,11 +254,11 @@ func (p Planner) Plan(req RunRequest) (planned, error) {
 		TTY:         req.TTY,
 		Command:     []string{agent.Name},
 	}
-	netMode, err := parseNetworkMode(req.Network)
+	netMode, err := network.Parse(req.Network)
 	if err != nil {
 		return planned{}, err
 	}
-	netMode.apply(&c)
+	netMode.Apply(&c)
 
 	mounts, err := buildMounts(agent, req.Config, req.ConfigFile, req.Sessions)
 	if err != nil {
@@ -271,7 +272,7 @@ func (p Planner) Plan(req RunRequest) (planned, error) {
 		if err != nil {
 			return planned{}, err
 		}
-		c.Mounts = append(c.Mounts, container.Mount{Host: runLogDir, Target: firewallLogDir})
+		c.Mounts = append(c.Mounts, container.Mount{Host: runLogDir, Target: network.FirewallLogDir})
 	}
 	for _, sf := range req.SecretsFiles {
 		abs, err := resolveSecretsFile(sf)

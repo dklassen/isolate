@@ -8,7 +8,7 @@ env:
   # Keep in sync with HostAlias and HostAliasIP in internal/container/container.go
   ISOLATE_HOST_ALIAS: host.container.internal
   ISOLATE_HOST_ALIAS_IP: 203.0.113.113
-  # Keep in sync with hostOnlyNetwork in network.go
+  # Keep in sync with HostOnlyNetwork in internal/network/network.go
   ISOLATE_HOST_ONLY_NETWORK: isolate-host-only
 
 # `dev up` sets up the environment (rerun after every reboot: the host alias

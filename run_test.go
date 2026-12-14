@@ -7,6 +7,8 @@ import (
 
 	"github.com/spf13/cobra"
 	"github.com/spf13/pflag"
+
+	"github.com/dklassen/isolate/internal/network"
 )
 
 // testRunFlags builds the run flags on a standalone flag set.
@@ -26,6 +28,16 @@ func executeRun(args []string) (positional, agentArgs []string, fs *pflag.FlagSe
 	}
 	err = cmd.Execute()
 	return positional, agentArgs, cmd.Flags(), err
+}
+
+func TestNetworkDefaultsToOllama(t *testing.T) {
+	rf := testRunFlags()
+	if err := rf.fs.Parse(nil); err != nil {
+		t.Fatal(err)
+	}
+	if *rf.network != network.Ollama.String() {
+		t.Fatalf("default network = %q, want %q", *rf.network, network.Ollama)
+	}
 }
 
 func TestRunCmdParsesArgs(t *testing.T) {
