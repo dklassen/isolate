@@ -15,6 +15,8 @@ import (
 	"time"
 
 	"github.com/spf13/pflag"
+
+	"github.com/dklassen/isolate/internal/agent"
 )
 
 var (
@@ -232,7 +234,7 @@ func (p Planner) Plan(req RunRequest) (planned, error) {
 		}
 		applyProfile(&req, *pf)
 	}
-	agent, err := lookupAgent(req.Agent)
+	agent, err := agent.Lookup(req.Agent)
 	if err != nil {
 		return planned{}, err
 	}
@@ -393,11 +395,11 @@ func resolveTarget(path string) (string, error) {
 // buildMounts resolves --config, --config-file, and --sessions into mounts
 // for the given agent, validating that each flag's mount point is one the
 // agent actually supports.
-func buildMounts(agent *Agent, config, configFile, sessions string) ([]mount, error) {
+func buildMounts(ag *agent.Agent, config, configFile, sessions string) ([]mount, error) {
 	var mounts []mount
 	for _, m := range []struct {
 		path  string
-		mount func(*Agent, string) (mount, error)
+		mount func(*agent.Agent, string) (mount, error)
 	}{
 		{config, configMount},
 		{configFile, configFileMount},
@@ -406,7 +408,7 @@ func buildMounts(agent *Agent, config, configFile, sessions string) ([]mount, er
 		if m.path == "" {
 			continue
 		}
-		mnt, err := m.mount(agent, m.path)
+		mnt, err := m.mount(ag, m.path)
 		if err != nil {
 			return nil, err
 		}
@@ -415,7 +417,7 @@ func buildMounts(agent *Agent, config, configFile, sessions string) ([]mount, er
 	return mounts, nil
 }
 
-func configMount(agent *Agent, config string) (mount, error) {
+func configMount(agent *agent.Agent, config string) (mount, error) {
 	abs, err := resolveMountPath("--"+flagConfig, config)
 	if err != nil {
 		return mount{}, err
@@ -434,7 +436,7 @@ func configMount(agent *Agent, config string) (mount, error) {
 	return mount{abs, agent.ConfigDir}, nil
 }
 
-func configFileMount(agent *Agent, configFile string) (mount, error) {
+func configFileMount(agent *agent.Agent, configFile string) (mount, error) {
 	if agent.ConfigFile == "" {
 		return mount{}, fmt.Errorf("--config-file %w %q", errUnsupportedFlag, agent.Name)
 	}
@@ -448,7 +450,7 @@ func configFileMount(agent *Agent, configFile string) (mount, error) {
 	return mount{abs, agent.ConfigFile}, nil
 }
 
-func sessionsMount(agent *Agent, sessions string) (mount, error) {
+func sessionsMount(agent *agent.Agent, sessions string) (mount, error) {
 	if agent.SessionsDir == "" {
 		return mount{}, fmt.Errorf("--sessions %w %q", errUnsupportedFlag, agent.Name)
 	}

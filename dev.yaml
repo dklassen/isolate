@@ -3,7 +3,7 @@ name: isolate
 # dev exports these into your shell inside the repo, hence the prefix.
 env:
   ISOLATE_BIN: bin/isolate
-  # Keep in sync with version in main.go (imageRef derives it)
+  # Keep in sync with Version in internal/version (imageRef derives it)
   ISOLATE_IMAGE_REF: isolate-agents:0.1.0
   # Keep in sync with hostAlias and hostAliasIP in container.go
   ISOLATE_HOST_ALIAS: host.container.internal
@@ -56,19 +56,20 @@ commands:
     desc: Compile the isolate binary
     run: go build -o "$ISOLATE_BIN" .
 
-  # `.` rather than `./...`: claude writes scratch .go files under the
-  # gitignored assets/agents/claude/config/home, which `./...` would load.
+  # The root and internal packages are listed explicitly rather than
+  # `./...`: claude writes scratch .go files under the gitignored
+  # assets/agents/claude/config/home, which `./...` would load.
   test:
     desc: Run the test suite
-    run: go test -cover . "$@"
+    run: go test -cover . ./internal/... "$@"
 
   fmt:
     desc: Format the codebase with the formatters golangci-lint enforces
-    run: go tool golangci-lint fmt .
+    run: go tool golangci-lint fmt . ./internal/...
 
   lint:
     desc: Run golangci-lint on the codebase
-    run: go tool golangci-lint run .
+    run: go tool golangci-lint run . ./internal/...
 
   run:
     desc: "Run isolate with the pi agent (usage: dev run <folder> [isolate flags])"

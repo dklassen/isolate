@@ -6,11 +6,9 @@ import (
 	"fmt"
 
 	"github.com/spf13/cobra"
-)
 
-// version is the single source of the tool's version; `isolate version`
-// prints it and imageRef (container.go) derives its tag from it.
-const version = "0.1.0"
+	"github.com/dklassen/isolate/internal/version"
+)
 
 func main() {
 	root := &cobra.Command{
@@ -26,7 +24,7 @@ func main() {
 		Use:   "version",
 		Short: "Print the isolate version",
 		Args:  cobra.NoArgs,
-		Run:   func(*cobra.Command, []string) { fmt.Println("isolate " + version) },
+		Run:   func(*cobra.Command, []string) { fmt.Println("isolate " + version.Version) },
 	})
 	if cmd, err := root.ExecuteC(); err != nil {
 		if cmd != root {

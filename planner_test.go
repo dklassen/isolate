@@ -16,6 +16,8 @@ import (
 	"time"
 
 	"github.com/spf13/cobra"
+
+	"github.com/dklassen/isolate/internal/agent"
 )
 
 // buildRequestFromArgs runs args through the same wiring newRunCmd uses
@@ -145,8 +147,14 @@ func TestBuildRequestRoundTripsEveryField(t *testing.T) {
 //
 //nolint:gocognit // one flat table: each row is one boundary case, not control flow; the complexity is the cases themselves
 func TestPlan(t *testing.T) {
-	pi := agents["pi"]
-	claude := agents["claude"]
+	pi, err := agent.Lookup("pi")
+	if err != nil {
+		t.Fatal(err)
+	}
+	claude, err := agent.Lookup("claude")
+	if err != nil {
+		t.Fatal(err)
+	}
 
 	dir := t.TempDir()
 	folder := filepath.Join(dir, "folder")

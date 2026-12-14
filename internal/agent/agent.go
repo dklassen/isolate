@@ -1,4 +1,6 @@
-package main
+// Package agent is the registry of coding agents that can run inside the
+// container.
+package agent
 
 import (
 	"errors"
@@ -12,8 +14,8 @@ var errUnknownAgent = errors.New("unknown agent")
 // Agent describes a coding agent that can run inside the container: its
 // exec name (also the dispatch key entrypoint.sh uses to choose a binary)
 // and the container-side paths its config mount flags target. A zero value
-// for ConfigFile or SessionsDir means the agent has no such mount point, and
-// run.go rejects the corresponding flag for that agent.
+// for ConfigFile or SessionsDir means the agent has no such mount point,
+// and the planner rejects the corresponding flag for that agent.
 type Agent struct {
 	Name        string
 	ConfigDir   string
@@ -38,7 +40,9 @@ var agents = map[string]*Agent{
 	},
 }
 
-func lookupAgent(name string) (*Agent, error) {
+// Lookup returns the agent registered under name. An unknown name is an
+// error listing the registered agents.
+func Lookup(name string) (*Agent, error) {
 	agent, ok := agents[name]
 	if !ok {
 		// Derive the known list from the registry so adding an agent can't

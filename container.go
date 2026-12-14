@@ -8,6 +8,8 @@ import (
 	"os"
 	"os/exec"
 	"strings"
+
+	"github.com/dklassen/isolate/internal/version"
 )
 
 const (
@@ -19,10 +21,10 @@ const (
 	// `container system dns create` writes each domain, with its --localhost
 	// address, to this file; `dns list` prints only the domain.
 	dnsResolverPrefix = "/etc/resolver/containerization."
-	// Derived from version (main.go) so bumping the release means editing one
-	// place; dev.yaml's ISOLATE_IMAGE_REF still needs to be kept in sync (its
-	// comment tracks this).
-	imageRef = "isolate-agents:" + version
+	// Derived from version.Version (internal/version) so bumping the release
+	// means editing one place; dev.yaml's ISOLATE_IMAGE_REF still needs to be
+	// kept in sync (its comment tracks this).
+	imageRef = "isolate-agents:" + version.Version
 )
 
 var (
