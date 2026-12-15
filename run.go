@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	iofs "io/fs"
 	"os"
 	"os/exec"
@@ -151,30 +152,58 @@ func splitAgentArgs(cmd *cobra.Command, args []string) (positional, agentArgs []
 	return args, nil
 }
 
-func runCmd(rf *runFlags, folder string, agentArgs []string) {
-	ctx := context.Background()
+// runPipeline resolves req, checks the runtime, then runs the spec, writing
+// the sandbox banner to out. It returns the container's exit code when the
+// agent ran (err nil), or a fully formed error to exit 1 on; exitCode is
+// only meaningful when err is nil. ctx bounds Check and Run; if it is
+// canceled, the cancellation itself is the error, not the killed container's
+// exit status.
+func runPipeline(ctx context.Context, p planner.Planner, req planner.RunRequest, newRuntime func(string) container.Runtime, out io.Writer) (exitCode int, err error) {
+	pl, err := p.Plan(req)
+	if err != nil {
+		return 1, err //nolint:wrapcheck // deliberate pass-through of a user-facing error
+	}
 
-	req, err := buildRequest(rf, folder, agentArgs)
-	must(err)
-	pl, err := planner.Planner{}.Plan(req)
-	must(err)
+	runtime := newRuntime(pl.ContainerBin)
+	if err := runtime.Check(ctx, pl.Spec); err != nil {
+		return 1, err //nolint:wrapcheck // deliberate pass-through of a user-facing error
+	}
 
-	runtime := container.NewAppleRuntime(pl.ContainerBin)
-	must(runtime.Check(ctx, pl.Spec))
-
-	fmt.Println("--- Container Sandbox Active ---")
-	fmt.Printf("Isolating to: %s\n", pl.AbsTarget)
-	fmt.Printf("Network: %s\n", pl.Network)
+	fmt.Fprintln(out, "--- Container Sandbox Active ---")
+	fmt.Fprintf(out, "Isolating to: %s\n", pl.AbsTarget)
+	fmt.Fprintf(out, "Network: %s\n", pl.Network)
 	if pl.RunLogDir != "" {
-		fmt.Printf("Firewall log: %s\n", pl.RunLogDir)
+		fmt.Fprintf(out, "Firewall log: %s\n", pl.RunLogDir)
 	}
 
 	runErr := runtime.Run(ctx, pl.Spec)
 
-	if exitErr, ok := errors.AsType[*exec.ExitError](runErr); ok {
-		os.Exit(exitErr.ExitCode())
+	if ctxErr := ctx.Err(); ctxErr != nil {
+		// Returned as-is so errors.Is(err, context.Canceled) works.
+		return 1, ctxErr //nolint:wrapcheck // cancellation must stay matchable with errors.Is
 	}
-	must(runErr)
+	if exitErr, ok := errors.AsType[*exec.ExitError](runErr); ok {
+		return exitErr.ExitCode(), nil
+	}
+	if runErr != nil {
+		// Run's errors are host-state messages for the user.
+		return 1, runErr //nolint:wrapcheck // deliberate pass-through of a user-facing error
+	}
+	return 0, nil
+}
+
+func runCmd(rf *runFlags, folder string, agentArgs []string) {
+	req, err := buildRequest(rf, folder, agentArgs)
+	must(err)
+
+	// context.Background: signals stay at their default disposition until
+	// the signal-handling RFC decides shutdown policy (the daemon already
+	// tears the container down when this process or the container CLI dies).
+	exitCode, err := runPipeline(context.Background(), planner.Planner{}, req, container.NewAppleRuntime, os.Stdout)
+	must(err)
+	if exitCode != 0 {
+		os.Exit(exitCode)
+	}
 }
 
 // stdinIsTTY reports whether isolate's standard input is a terminal. `container
