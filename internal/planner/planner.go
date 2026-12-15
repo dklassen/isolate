@@ -148,26 +148,19 @@ type RunRequestSet struct {
 // Planner resolves a RunRequest into the container spec to run. It owns:
 // agent lookup, all path validation and creation, firewall-log dir naming,
 // and network-mode spec mutation. It returns errors; the caller decides
-// whether and how to exit.
+// whether and how to exit. Build one with New.
 type Planner struct {
-	// LookPath finds the "container" CLI; nil means exec.LookPath.
-	LookPath func(string) (string, error)
-	// Now stamps the firewall-log run directory; nil means time.Now.
-	Now func() time.Time
+	// lookPath finds the "container" CLI.
+	lookPath func(string) (string, error)
+	// now stamps the firewall-log run directory.
+	now func() time.Time
 }
 
-func (p Planner) lookPath(name string) (string, error) {
-	if p.LookPath != nil {
-		return p.LookPath(name)
-	}
-	return exec.LookPath(name) //nolint:wrapcheck // Plan discards this error and returns errNoContainerBin with the user-facing wording
-}
-
-func (p Planner) now() time.Time {
-	if p.Now != nil {
-		return p.Now()
-	}
-	return time.Now()
+// New returns a Planner with the production dependencies: exec.LookPath
+// for the container CLI and time.Now for run-log dir stamps. Tests inside
+// this package override the deps via their own constructor.
+func New() Planner {
+	return Planner{lookPath: exec.LookPath, now: time.Now}
 }
 
 // Planned is what Plan hands back: the container spec to run, plus the
@@ -252,6 +245,8 @@ func (p Planner) Plan(req RunRequest) (Planned, error) {
 
 	containerBin, err := p.lookPath("container")
 	if err != nil {
+		// The resolved error is an implementation detail; the user-facing
+		// wording is errNoContainerBin.
 		return Planned{}, errNoContainerBin
 	}
 	return Planned{Spec: c, ContainerBin: containerBin, Network: netMode, AbsTarget: absTarget, RunLogDir: runLogDir}, nil

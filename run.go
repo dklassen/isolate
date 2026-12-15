@@ -199,7 +199,7 @@ func runCmd(rf *runFlags, folder string, agentArgs []string) {
 	// context.Background: signals stay at their default disposition until
 	// the signal-handling RFC decides shutdown policy (the daemon already
 	// tears the container down when this process or the container CLI dies).
-	exitCode, err := runPipeline(context.Background(), planner.Planner{}, req, container.NewAppleRuntime, os.Stdout)
+	exitCode, err := runPipeline(context.Background(), planner.New(), req, container.NewAppleRuntime, os.Stdout)
 	must(err)
 	if exitCode != 0 {
 		os.Exit(exitCode)

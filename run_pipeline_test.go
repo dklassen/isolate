@@ -4,7 +4,9 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"os"
 	"os/exec"
+	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
@@ -40,31 +42,47 @@ func (r *recordingRuntime) Run(_ context.Context, spec container.Spec) error {
 	return r.runErr
 }
 
-// pipelinePlanner returns a Planner whose LookPath resolves without needing a
-// real container CLI on PATH.
-func pipelinePlanner() planner.Planner {
-	return planner.Planner{LookPath: func(string) (string, error) { return "/fake/container", nil }}
+// pipelinePlanner returns a Planner plus the path of a fake "container"
+// executable the test puts on a controlled PATH: Plan resolves the CLI via
+// the real exec.LookPath, with no injection seam and no real container
+// installation required.
+func pipelinePlanner(t *testing.T) (pl planner.Planner, bin string) {
+	t.Helper()
+	binDir := t.TempDir()
+	bin = filepath.Join(binDir, "container")
+	// 0600 then chmod: gosec G306/G302 reject perms above 0600, but
+	// exec.LookPath only finds executables.
+	if err := os.WriteFile(bin, []byte("#!/bin/sh\nexit 0\n"), 0o600); err != nil {
+		t.Fatalf("write fake container: %v", err)
+	}
+	//nolint:gosec // the fake container CLI must be executable to be found
+	if err := os.Chmod(bin, 0o755); err != nil {
+		t.Fatalf("chmod fake container: %v", err)
+	}
+	t.Setenv("PATH", binDir)
+	return planner.New(), bin
 }
 
 func TestRunPipelineChecksThenRuns(t *testing.T) {
 	dir := t.TempDir()
 	rt := &recordingRuntime{}
+	pl, bin := pipelinePlanner(t)
 	var gotBin string
 	var out bytes.Buffer
-	code, err := runPipeline(context.Background(), pipelinePlanner(), planner.RunRequest{
+	code, err := runPipeline(context.Background(), pl, planner.RunRequest{
 		Folder:  dir,
 		Agent:   "pi",
 		Network: "ollama",
 		Memory:  "4g",
-	}, func(bin string) container.Runtime { gotBin = bin; return rt }, &out)
+	}, func(b string) container.Runtime { gotBin = b; return rt }, &out)
 	if err != nil {
 		t.Fatalf("runPipeline: %v", err)
 	}
 	if code != 0 {
 		t.Fatalf("exit code = %d, want 0", code)
 	}
-	if gotBin != "/fake/container" {
-		t.Fatalf("runtime built with bin %q, want /fake/container", gotBin)
+	if gotBin != bin {
+		t.Fatalf("runtime built with bin %q, want %q", gotBin, bin)
 	}
 	if len(rt.checked) != 1 || len(rt.ran) != 1 {
 		t.Fatalf("Check/Run calls = %d/%d, want 1/1", len(rt.checked), len(rt.ran))
@@ -82,8 +100,9 @@ func TestRunPipelineChecksThenRuns(t *testing.T) {
 func TestRunPipelineCheckFailureStopsBeforeRun(t *testing.T) {
 	dir := t.TempDir()
 	rt := &recordingRuntime{checkErr: errCheckFailed}
+	pl, _ := pipelinePlanner(t)
 	var out bytes.Buffer
-	code, err := runPipeline(context.Background(), pipelinePlanner(), planner.RunRequest{
+	code, err := runPipeline(context.Background(), pl, planner.RunRequest{
 		Folder:  dir,
 		Agent:   "pi",
 		Network: "ollama",
@@ -106,8 +125,9 @@ func TestRunPipelineCheckFailureStopsBeforeRun(t *testing.T) {
 func TestRunPipelineRunErrorSurfaced(t *testing.T) {
 	dir := t.TempDir()
 	rt := &recordingRuntime{runErr: errRunFailed}
+	pl, _ := pipelinePlanner(t)
 	var out bytes.Buffer
-	code, err := runPipeline(context.Background(), pipelinePlanner(), planner.RunRequest{
+	code, err := runPipeline(context.Background(), pl, planner.RunRequest{
 		Folder:  dir,
 		Agent:   "pi",
 		Network: "ollama",
@@ -141,8 +161,9 @@ func TestRunPipelineCanceledContextSurfacesCancellation(t *testing.T) {
 
 	dir := t.TempDir()
 	rt := &recordingRuntime{runErr: runErr}
+	pl, _ := pipelinePlanner(t)
 	var out bytes.Buffer
-	code, err := runPipeline(ctx, pipelinePlanner(), planner.RunRequest{
+	code, err := runPipeline(ctx, pl, planner.RunRequest{
 		Folder:  dir,
 		Agent:   "pi",
 		Network: "ollama",

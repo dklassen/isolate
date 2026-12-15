@@ -1,4 +1,4 @@
-package planner
+package planner_test
 
 import (
 	"errors"
@@ -16,6 +16,7 @@ import (
 	"github.com/dklassen/isolate/internal/agent"
 	"github.com/dklassen/isolate/internal/container"
 	"github.com/dklassen/isolate/internal/network"
+	"github.com/dklassen/isolate/internal/planner"
 )
 
 // TestPlan exercises Plan at its boundary: the whole request in, the
@@ -99,15 +100,16 @@ func TestPlan(t *testing.T) {
 
 	tests := []struct {
 		name     string
-		req      RunRequest
+		req      planner.RunRequest
 		lookPath func(string) (string, error)
-		want     *container.Spec // non-nil: deep-compare the whole spec
-		wantErr  error           // errors.Is target
-		wantMsg  string          // non-empty: err must contain this exact substring
-		check    func(t *testing.T, req RunRequest, c container.Spec)
+		now      func() time.Time // non-nil: stamp run-log dirs with this clock
+		want     *container.Spec  // non-nil: deep-compare the whole spec
+		wantErr  error            // errors.Is target
+		wantMsg  string           // non-empty: err must contain this exact substring
+		check    func(t *testing.T, req planner.RunRequest, c container.Spec)
 	}{{
 		name: "minimal pi run",
-		req: RunRequest{
+		req: planner.RunRequest{
 			Folder: folder, Agent: "pi", Network: network.Ollama.String(), Memory: "4g",
 		},
 		want: &container.Spec{
@@ -123,7 +125,7 @@ func TestPlan(t *testing.T) {
 		},
 	}, {
 		name: "claude mounts its config file",
-		req: RunRequest{
+		req: planner.RunRequest{
 			Folder: folder, Agent: "claude", Network: network.Open.String(), Memory: "4g", ConfigFile: claudeJSON,
 		},
 		want: &container.Spec{
@@ -139,7 +141,7 @@ func TestPlan(t *testing.T) {
 		},
 	}, {
 		name: "pi mounts and creates its sessions dir",
-		req: RunRequest{
+		req: planner.RunRequest{
 			Folder: folder, Agent: "pi", Network: network.Open.String(), Memory: "4g",
 			Sessions: filepath.Join(dir, "sessions"),
 		},
@@ -154,7 +156,7 @@ func TestPlan(t *testing.T) {
 			Memory:  "4g",
 			Command: []string{"pi"},
 		},
-		check: func(t *testing.T, _ RunRequest, _ container.Spec) {
+		check: func(t *testing.T, _ planner.RunRequest, _ container.Spec) {
 			t.Helper()
 			if _, err := os.Stat(filepath.Join(dir, "sessions")); err != nil {
 				t.Fatalf("sessions dir was not created: %v", err)
@@ -162,43 +164,44 @@ func TestPlan(t *testing.T) {
 		},
 	}, {
 		name:    "pi rejects config-file",
-		req:     RunRequest{Folder: folder, Agent: "pi", Network: network.Open.String(), ConfigFile: claudeJSON},
-		wantErr: errUnsupportedFlag,
+		req:     planner.RunRequest{Folder: folder, Agent: "pi", Network: network.Open.String(), ConfigFile: claudeJSON},
+		wantMsg: "is not supported by agent",
 	}, {
 		name:    "claude rejects sessions",
-		req:     RunRequest{Folder: folder, Agent: "claude", Network: network.Open.String(), Sessions: filepath.Join(dir, "sessions")},
-		wantErr: errUnsupportedFlag,
+		req:     planner.RunRequest{Folder: folder, Agent: "claude", Network: network.Open.String(), Sessions: filepath.Join(dir, "sessions")},
+		wantMsg: "is not supported by agent",
 	}, {
 		name:    "missing config-file is rejected",
-		req:     RunRequest{Folder: folder, Agent: "claude", Network: network.Open.String(), ConfigFile: filepath.Join(dir, "missing.json")},
+		req:     planner.RunRequest{Folder: folder, Agent: "claude", Network: network.Open.String(), ConfigFile: filepath.Join(dir, "missing.json")},
 		wantErr: iofs.ErrNotExist,
 	}, {
 		name:    "missing config dir",
-		req:     RunRequest{Folder: folder, Agent: "pi", Network: network.Open.String(), Config: filepath.Join(dir, "nope")},
+		req:     planner.RunRequest{Folder: folder, Agent: "pi", Network: network.Open.String(), Config: filepath.Join(dir, "nope")},
 		wantErr: iofs.ErrNotExist,
 	}, {
 		name:    "config path is not a directory",
-		req:     RunRequest{Folder: folder, Agent: "pi", Network: network.Open.String(), Config: claudeJSON},
-		wantErr: errNotDir,
+		req:     planner.RunRequest{Folder: folder, Agent: "pi", Network: network.Open.String(), Config: claudeJSON},
+		wantMsg: "is not a directory",
 	}, {
 		name:    "colon in mount path",
-		req:     RunRequest{Folder: folder, Agent: "pi", Network: network.Open.String(), Config: filepath.Join(dir, "config:bad")},
-		wantErr: errBadMountPath,
+		req:     planner.RunRequest{Folder: folder, Agent: "pi", Network: network.Open.String(), Config: filepath.Join(dir, "config:bad")},
+		wantMsg: "must not contain",
 	}, {
 		name:    "firewall-log parent missing",
-		req:     RunRequest{Folder: folder, Agent: "pi", Network: network.Open.String(), FirewallLog: filepath.Join(dir, "nofirewall")},
-		wantErr: errDirMissing,
+		req:     planner.RunRequest{Folder: folder, Agent: "pi", Network: network.Open.String(), FirewallLog: filepath.Join(dir, "nofirewall")},
+		wantMsg: "does not exist",
 	}, {
 		name:    "firewall-log parent is a file",
-		req:     RunRequest{Folder: folder, Agent: "pi", Network: network.Open.String(), FirewallLog: plainFile},
-		wantErr: errNotDir,
+		req:     planner.RunRequest{Folder: folder, Agent: "pi", Network: network.Open.String(), FirewallLog: plainFile},
+		wantMsg: "is not a directory",
 	}, {
 		name: "firewall-log dir is mounted and unique per run",
-		req: RunRequest{
+		req: planner.RunRequest{
 			Folder: folder, Agent: "pi", Network: network.Ollama.String(), Memory: "4g", FirewallLog: fwParent,
 		},
 		lookPath: okLookPath,
-		check: func(t *testing.T, req RunRequest, c container.Spec) {
+		now:      fixedNow,
+		check: func(t *testing.T, req planner.RunRequest, c container.Spec) {
 			t.Helper()
 			last := c.Mounts[len(c.Mounts)-1]
 			if last.Target != network.FirewallLogDir {
@@ -209,7 +212,7 @@ func TestPlan(t *testing.T) {
 			}
 			// The same injected clock must not reuse the dir name: the
 			// random suffix is what keeps concurrent runs apart.
-			again, err := (Planner{LookPath: okLookPath, Now: fixedNow}).Plan(req)
+			again, err := planner.NewForTest(okLookPath, fixedNow).Plan(req)
 			if err != nil {
 				t.Fatalf("second Plan: %v", err)
 			}
@@ -220,7 +223,7 @@ func TestPlan(t *testing.T) {
 		},
 	}, {
 		name: "secrets files resolve to env files",
-		req: RunRequest{
+		req: planner.RunRequest{
 			Folder: folder, Agent: "pi", Network: network.Open.String(), Memory: "4g",
 			SecretsFiles: []string{secrets},
 		},
@@ -235,11 +238,11 @@ func TestPlan(t *testing.T) {
 		},
 	}, {
 		name: "model and agent args order the command",
-		req: RunRequest{
+		req: planner.RunRequest{
 			Folder: folder, Agent: "pi", Network: network.Open.String(), Memory: "4g",
 			Model: "ollama/qwen3-coder:30b", AgentArgs: []string{"--resume", "-x"},
 		},
-		check: func(t *testing.T, _ RunRequest, c container.Spec) {
+		check: func(t *testing.T, _ planner.RunRequest, c container.Spec) {
 			t.Helper()
 			want := []string{"pi", "--model", "ollama/qwen3-coder:30b", "--resume", "-x"}
 			if !slices.Equal(c.Command, want) {
@@ -248,12 +251,12 @@ func TestPlan(t *testing.T) {
 		},
 	}, {
 		name:     "missing container binary",
-		req:      RunRequest{Folder: folder, Agent: "pi", Network: network.Open.String()},
+		req:      planner.RunRequest{Folder: folder, Agent: "pi", Network: network.Open.String()},
 		lookPath: missingBin,
-		wantErr:  errNoContainerBin,
+		wantMsg:  "cannot find 'container' in PATH",
 	}, {
 		name: "profile sets agent, model, config, and secrets-file when the command line leaves them unset",
-		req: RunRequest{
+		req: planner.RunRequest{
 			Folder: folder, Agent: "pi", Network: network.Ollama.String(), Memory: "4g", ProfilePath: profileFull,
 		},
 		want: &container.Spec{
@@ -273,11 +276,11 @@ func TestPlan(t *testing.T) {
 		},
 	}, {
 		name: "cli --agent overrides the profile",
-		req: RunRequest{
+		req: planner.RunRequest{
 			Folder: folder, Agent: "claude", Network: network.Open.String(), Memory: "4g",
-			ProfilePath: profileFull, Set: RunRequestSet{Agent: true},
+			ProfilePath: profileFull, Set: planner.RunRequestSet{Agent: true},
 		},
-		check: func(t *testing.T, _ RunRequest, c container.Spec) {
+		check: func(t *testing.T, _ planner.RunRequest, c container.Spec) {
 			t.Helper()
 			if c.Command[0] != "claude" {
 				t.Fatalf("command = %v, want the CLI --agent claude to win over the profile", c.Command)
@@ -285,10 +288,10 @@ func TestPlan(t *testing.T) {
 		},
 	}, {
 		name: "profile omitting memory leaves the 4g flag default",
-		req: RunRequest{
+		req: planner.RunRequest{
 			Folder: folder, Agent: "pi", Network: network.Open.String(), Memory: "4g", ProfilePath: profileFull,
 		},
-		check: func(t *testing.T, _ RunRequest, c container.Spec) {
+		check: func(t *testing.T, _ planner.RunRequest, c container.Spec) {
 			t.Helper()
 			if c.Memory != "4g" {
 				t.Fatalf("memory = %q, want the 4g flag default the profile must not clobber", c.Memory)
@@ -296,13 +299,13 @@ func TestPlan(t *testing.T) {
 		},
 	}, {
 		name: "cli --secrets-file replaces the profile's array wholesale",
-		req: RunRequest{
+		req: planner.RunRequest{
 			Folder: folder, Agent: "pi", Network: network.Open.String(), Memory: "4g",
 			ProfilePath:  profileFull,
 			SecretsFiles: []string{secrets},
-			Set:          RunRequestSet{SecretsFiles: true},
+			Set:          planner.RunRequestSet{SecretsFiles: true},
 		},
-		check: func(t *testing.T, _ RunRequest, c container.Spec) {
+		check: func(t *testing.T, _ planner.RunRequest, c container.Spec) {
 			t.Helper()
 			if want := []string{secrets}; !slices.Equal(c.EnvFiles, want) {
 				t.Fatalf("envFiles = %v, want %v (no append, no merge)", c.EnvFiles, want)
@@ -310,10 +313,10 @@ func TestPlan(t *testing.T) {
 		},
 	}, {
 		name: "relative profile paths resolve against the profile file's directory",
-		req: RunRequest{
+		req: planner.RunRequest{
 			Folder: folder, Agent: "pi", Network: network.Open.String(), Memory: "4g", ProfilePath: profileFull,
 		},
-		check: func(t *testing.T, _ RunRequest, c container.Spec) {
+		check: func(t *testing.T, _ planner.RunRequest, c container.Spec) {
 			t.Helper()
 			if want := filepath.Join(profDir, "a.env"); c.EnvFiles[0] != want {
 				t.Fatalf("envFiles[0] = %q, want %q (relative to the profile)", c.EnvFiles[0], want)
@@ -330,12 +333,11 @@ func TestPlan(t *testing.T) {
 		},
 	}, {
 		name:    "unknown profile key is rejected by name",
-		req:     RunRequest{Folder: folder, Agent: "pi", Network: network.Open.String(), ProfilePath: profileTypo},
-		wantErr: nil,
+		req:     planner.RunRequest{Folder: folder, Agent: "pi", Network: network.Open.String(), ProfilePath: profileTypo},
 		wantMsg: "netwrok", //nolint:misspell // the misspelled key is the test input
 	}, {
 		name:    "missing profile file error wording is preserved",
-		req:     RunRequest{Folder: folder, Agent: "pi", Network: network.Open.String(), ProfilePath: missingProfile},
+		req:     planner.RunRequest{Folder: folder, Agent: "pi", Network: network.Open.String(), ProfilePath: missingProfile},
 		wantErr: iofs.ErrNotExist,
 		wantMsg: "--profile: open ",
 	}}
@@ -344,11 +346,7 @@ func TestPlan(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			req := tt.req
 			req.TTY = false
-			p := Planner{LookPath: tt.lookPath}
-			if p.LookPath == nil {
-				p.LookPath = okLookPath
-			}
-			pl, err := p.Plan(req)
+			pl, err := planner.NewForTest(tt.lookPath, tt.now).Plan(req)
 			if tt.wantErr != nil || tt.wantMsg != "" {
 				if err == nil || (tt.wantErr != nil && !errors.Is(err, tt.wantErr)) {
 					t.Fatalf("err = %v, want it to match %v", err, tt.wantErr)
