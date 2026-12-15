@@ -2,6 +2,9 @@
   "defaultProvider": "ollama",
   "defaultModel": "qwen3-coder:30b",
   "theme": "dark",
-  "extensions": ["-builtin:mcp"],
-  "enableInstallTelemetry": false
+  "extensions": [
+    "-builtin:mcp"
+  ],
+  "enableInstallTelemetry": false,
+  "lastChangelogVersion": "1.7.0"
 }
