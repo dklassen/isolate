@@ -59,7 +59,7 @@ shift
 # firewall or /etc/hosts, or regain root through a setuid binary.
 as_agent="setpriv --reuid=agent --regid=agent --init-groups --inh-caps=-all --bounding-set=-all --no-new-privs --"
 
-# ISOLATE_EGRESS is set by --network ollama (network.go).
+# ISOLATE_EGRESS is set by --network ollama (internal/network/network.go).
 if [ -n "${ISOLATE_EGRESS:-}" ]; then
   lock_egress "$ISOLATE_EGRESS"
 fi
@@ -90,7 +90,7 @@ fi
 # Everything agent-specific (package reconciliation, credential checks, the
 # final exec) lives in that agent's own start script, copied from
 # assets/agents/<agent>/ at image build time. The directory names match the
-# agent registry in agent.go.
+# agent registry in internal/agent/agent.go.
 start="/opt/isolate/agents/$agent/start.sh"
 if [ ! -x "$start" ]; then
   echo "entrypoint.sh: unknown agent '$agent'" >&2

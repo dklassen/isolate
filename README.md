@@ -168,6 +168,6 @@ under the gitignored `assets/agents/claude/config/home`, and tidy would add thei
 CI ([.github/workflows/ci.yml](.github/workflows/ci.yml)) runs on every push: `go mod tidy -diff`, a
 `go generate` drift check, lint, `go test -race`, and govulncheck.
 
-To add an agent, register it in [agent.go](agent.go) and add `assets/agents/<agent>/`
+To add an agent, register it in [internal/agent/agent.go](internal/agent/agent.go) and add `assets/agents/<agent>/`
 (`package.json`, lockfile, `install.sh`, `start.sh`), wired into
 [assets/Containerfile](assets/Containerfile) and [assets/.dockerignore](assets/.dockerignore).
