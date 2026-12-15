@@ -16,7 +16,7 @@ env:
 # packages are downloaded by dev itself.
 deps:
   # Keep in sync with the go directive in go.mod
-  go: 1.27.3
+  go: 1.27.5
   custom:
     - name: container system is running
       met: container system status >/dev/null 2>&1
