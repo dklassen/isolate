@@ -1,13 +1,16 @@
 #!/bin/sh
 set -e
 
-# Auth is a live-mounted OAuth session, not a baked-in key: on first run
-# against a fresh --config directory, no credentials exist yet, so claude
-# will need an interactive `/login` once it starts. That login persists
-# into the mounted --config directory (see internal/agent/agent.go), so it's only needed
-# once per --config directory, not once per container run.
-if [ ! -f "$HOME/.claude/.credentials.json" ] && [ -z "$ANTHROPIC_API_KEY" ] && [ -z "$CLAUDE_CODE_OAUTH_TOKEN" ]; then
-  echo "claude/start.sh: no claude credentials found in the mounted --config directory -- run '/login' once claude starts" >&2
+# Keeps .claude.json inside ~/.claude rather than beside it, so the folder's
+# config store (mounted at ~/.claude) holds all of claude's state. Keep in sync
+# with ConfigFile in internal/agent/agent.go.
+export CLAUDE_CONFIG_DIR="$HOME/.claude"
+
+# Auth is an OAuth session from an interactive `/login`, saved into the config
+# dir. That dir is the folder's own store, so each folder logs in once, on its
+# first run; later runs of the same folder reuse the login.
+if [ ! -f "$CLAUDE_CONFIG_DIR/.credentials.json" ] && [ -z "$ANTHROPIC_API_KEY" ] && [ -z "$CLAUDE_CODE_OAUTH_TOKEN" ]; then
+  echo "claude/start.sh: no claude credentials in this folder's config store yet -- run '/login' once claude starts" >&2
 fi
 
 export DISABLE_AUTOUPDATER=1

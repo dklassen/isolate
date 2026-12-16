@@ -1,6 +1,7 @@
 package planner
 
 import (
+	"bytes"
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
@@ -17,7 +18,10 @@ import (
 	"github.com/dklassen/isolate/internal/container"
 )
 
-var errUnknownTemplate = errors.New("is not a bundled template")
+var (
+	errUnknownTemplate = errors.New("is not a bundled template")
+	errNoInstructions  = errors.New("has no instructions file")
+)
 
 // defaultTemplate is the bundled template a run uses when it names none.
 const defaultTemplate = "default"
@@ -32,6 +36,11 @@ const (
 	managedTree = "managed"
 	// sharedSkills holds the skills every agent with a SkillsDir gets.
 	sharedSkills = "shared/skills"
+	// sharedInstructions is isolate's instructions file, one for every agent.
+	sharedInstructions = "shared/AGENTS.md"
+	// instructionsMarker in a template dir opts its stores into
+	// sharedInstructions, written to the agent's InstructionsFile.
+	instructionsMarker = "shared-instructions"
 )
 
 // folderPathFile names the file in a folder's store dir that records the
@@ -93,7 +102,7 @@ func (p Planner) configMounts(ag *agent.Agent, req RunRequest, absTarget string)
 
 // resolveTemplate returns the template a run of ag uses, and whether it is
 // bundled. "" means defaultTemplate. An agent with no bundled templates at all
-// (claude, today) always uses defaultTemplate: a profile's template names its own
+// always uses defaultTemplate: a profile's template names its own
 // agent's flow, and --agent can override that agent. For an agent that has
 // templates, a name it lacks is an error, even when an explicit config means the
 // store won't be used, so a typo never passes silently.
@@ -145,7 +154,7 @@ func (p Planner) agentState(ag *agent.Agent, tmpl, absTarget string) (string, er
 	if err := recordFolder(absTarget); err != nil {
 		return "", err
 	}
-	if err := syncManaged(p.templates, path.Join(tmplDir, managedTree), ag, dir); err != nil {
+	if err := syncManaged(p.templates, tmplDir, ag, dir); err != nil {
 		return "", fmt.Errorf("agent state: managed files into %s: %w", dir, err)
 	}
 	return dir, nil
@@ -253,12 +262,16 @@ func writeInitial(templates iofs.FS, src, dir string) error {
 	return nil
 }
 
-// syncManaged writes the src tree over dir and brings each shared skill under
+// syncManaged writes tmplDir's managed tree over dir, then the shared
+// instructions if the template opts in, and brings each shared skill under
 // ag's skills dir up to date, leaving skills the agent created itself alone.
 // Another run of the same folder may be reading the store meanwhile, so
 // files are replaced one by one, atomically, and never removed first.
-func syncManaged(templates iofs.FS, src string, ag *agent.Agent, dir string) error {
-	if err := copyInto(templates, src, dir, ".", overwrite); err != nil {
+func syncManaged(templates iofs.FS, tmplDir string, ag *agent.Agent, dir string) error {
+	if err := copyInto(templates, path.Join(tmplDir, managedTree), dir, ".", overwrite); err != nil {
+		return err
+	}
+	if err := syncInstructions(templates, tmplDir, ag, dir); err != nil {
 		return err
 	}
 	if ag.SkillsDir == "" {
@@ -445,6 +458,62 @@ func prune(fsys iofs.FS, src, rootDir, dst string) error {
 		if err := root.RemoveAll(filepath.FromSlash(p)); err != nil {
 			return fmt.Errorf("%w", err)
 		}
+	}
+	return nil
+}
+
+// syncInstructions writes sharedInstructions to ag's InstructionsFile in dir
+// when tmplDir carries instructionsMarker. A file already there that isn't a
+// copy of them (pi's old per-folder memory, kept at the same path) is moved
+// to <name>.old first, once, rather than overwritten.
+func syncInstructions(templates iofs.FS, tmplDir string, ag *agent.Agent, dir string) error {
+	if _, err := iofs.Stat(templates, path.Join(tmplDir, instructionsMarker)); errors.Is(err, iofs.ErrNotExist) {
+		return nil
+	} else if err != nil {
+		return fmt.Errorf("%w", err)
+	}
+	if ag.InstructionsFile == "" {
+		return fmt.Errorf("%s asks for shared instructions, but agent %q %w", tmplDir, ag.Name, errNoInstructions)
+	}
+	name, err := filepath.Rel(ag.ConfigDir, ag.InstructionsFile)
+	if err != nil {
+		return fmt.Errorf("%w", err)
+	}
+	shipped, err := iofs.ReadFile(templates, sharedInstructions)
+	if err != nil {
+		return fmt.Errorf("%w", err)
+	}
+	if err := setAsideForeign(dir, name, shipped); err != nil {
+		return err
+	}
+	return copyInto(templates, sharedInstructions, dir, name, overwrite)
+}
+
+// setAsideForeign renames name in rootDir to name+".old" when it is a regular
+// file whose first line differs from shipped's and no .old file exists yet:
+// it was not written by isolate, so it may hold the agent's own notes.
+func setAsideForeign(rootDir, name string, shipped []byte) error {
+	root, err := os.OpenRoot(rootDir)
+	if err != nil {
+		return fmt.Errorf("%w", err)
+	}
+	defer root.Close()
+	if info, err := root.Lstat(name); err != nil || !info.Mode().IsRegular() {
+		return nil // missing, or something replaceFile clears anyway
+	}
+	if _, err := root.Lstat(name + ".old"); err == nil {
+		return nil
+	}
+	existing, err := root.ReadFile(name)
+	if err != nil {
+		return fmt.Errorf("%w", err)
+	}
+	firstLine := func(b []byte) []byte { line, _, _ := bytes.Cut(b, []byte("\n")); return line }
+	if bytes.Equal(firstLine(existing), firstLine(shipped)) {
+		return nil
+	}
+	if err := root.Rename(name, name+".old"); err != nil {
+		return fmt.Errorf("%w", err)
 	}
 	return nil
 }

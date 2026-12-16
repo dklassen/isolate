@@ -58,8 +58,8 @@ commands:
     run: go build -o "$ISOLATE_BIN" .
 
   # The root and internal packages are listed explicitly rather than
-  # `./...`: claude writes scratch .go files under the gitignored
-  # assets/agents/claude/config/home, which `./...` would load.
+  # `./...`: claude used to write scratch .go files under the retired,
+  # gitignored assets/agents/claude/config/home, which `./...` would load.
   test:
     desc: Run the test suite
     run: go test -cover . ./internal/... "$@"
@@ -84,20 +84,15 @@ commands:
       exec "./$ISOLATE_BIN" run --agent pi --firewall-log "$firewall_log" "$@"
 
   run:claude:
-    desc: "Run isolate with the Claude Code agent, using assets/agents/claude/config for config (usage: dev run:claude <folder> [isolate flags])"
-    # No secrets:check dep: claude authenticates via an interactive /login at
-    # startup persisted into the mounted --config directory, not via the
-    # secrets file -- it's passed only when it happens to exist, e.g. for
-    # GH_TOKEN. --network open: Claude Code needs Anthropic's API.
+    desc: "Run isolate with the Claude Code agent (usage: dev run:claude <folder> [isolate flags])"
+    # No --config: isolate mounts the folder's own config store (README
+    # "Agent state"), and claude asks for an interactive /login on a folder's
+    # first run. No secrets:check dep: the secrets file is passed only when it
+    # happens to exist, e.g. for GH_TOKEN. --network open: Claude Code needs
+    # Anthropic's API.
     depends: [system:check, bin:check]
     run: |
-      config_file=assets/agents/claude/config/claude.json
       secrets_file=assets/env/secrets.env
-      if [ ! -f "$config_file" ]; then
-        echo "$config_file is missing. Copy $config_file.example to $config_file to bootstrap it." >&2
-        exit 1
-      fi
-      set -- --config assets/agents/claude/config/home --config-file "$config_file" "$@"
       if [ -f "$secrets_file" ]; then
         set -- --secrets-file "$secrets_file" "$@"
       fi

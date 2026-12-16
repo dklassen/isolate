@@ -53,7 +53,7 @@ isolate run <folder> [--profile <file>] [--agent pi|claude] [--model <model>]
 | `--model`        | Passed to the agent as `--model`, e.g. `ollama/qwen3-coder:30b` for pi            |
 | `--network`      | `ollama` (default), `host` or `open`; see [Network modes](#network-modes)         |
 | `--config`       | Host dir mounted read-write as the agent's config dir (`~/.pi`, `~/.claude`); replaces the [agent state](#agent-state) store |
-| `--config-file`  | Host file mounted as `~/.claude.json` (claude only; must exist)                   |
+| `--config-file`  | Host file mounted as claude's `.claude.json` (claude only; must exist)            |
 | `--sessions`     | Host dir mounted as pi's session history (pi only)                                |
 | `--firewall-log` | Existing host dir; each run logs the `ollama` firewall's drops to its own subdir  |
 | `--secrets-file` | `key=value` file passed via `container run --env-file`; repeatable                |
@@ -61,40 +61,50 @@ isolate run <folder> [--profile <file>] [--agent pi|claude] [--model <model>]
 
 The folder is created if missing; if it contains a `go.mod`, dependencies are downloaded first.
 `dev run` keeps firewall logs under `${XDG_DATA_HOME:-~/.local/share}/isolate/firewall` and
-passes no secrets. `run:claude` fills in the checked-in claude config paths and also passes
+passes no secrets. `run:claude` passes
 `assets/env/secrets.env` if present (template:
 [secrets.env.example](assets/env/secrets.env.example)).
 
-For Claude Code, copy `assets/agents/claude/config/claude.json.example` to `claude.json` once, then
-run `/login` inside the first session; the login persists in the mounted config directory.
+For Claude Code, run `/login` in the first session for each folder; the login persists in that
+folder's [store](#agent-state).
 
 ### Agent state
 
-Without `--config`, pi's config directory is a store kept per folder, outside it:
+Without `--config`, the agent's config directory (`~/.pi`, `~/.claude`) is a store kept per
+folder, outside it:
 
 ```
-${XDG_DATA_HOME:-~/.local/share}/isolate/projects/<folder name>-<hash>/pi/<template>/
+${XDG_DATA_HOME:-~/.local/share}/isolate/projects/<folder name>-<hash>/<agent>/<template>/
 ```
 
 A template is the starting config a store is built from: a directory in
-`assets/agents/<agent>/templates/<template>/`, built into isolate. pi uses the `default` template
-unless a [profile](#profiles) names another. The first run creates the store; the run banner
+`assets/agents/<agent>/templates/<template>/`, built into isolate. Each agent uses its `default`
+template unless a [profile](#profiles) names another. The first run creates the store; the run banner
 prints its path. Nothing is written into the folder itself. A template has two halves:
 
-- `initial/`: `agent/AGENTS.md` and `agent/settings.json` are written once and then belong to the
-  agent: pi keeps what it learns about the project there.
-- `managed/`: `agent/APPEND_SYSTEM.md` (isolate's instructions), `agent/models.json` and the
-  skills in `assets/shared/skills/` are rewritten on every run. Change them in the template, then
-  rebuild; edits in a store don't survive. A file or whole skill later dropped from a template is
-  not removed from existing stores; delete it there by hand.
+- `initial/` is written once and then belongs to the agent: pi's `agent/settings.json`, claude's
+  `settings.json`.
+- `managed/` is rewritten on every run: pi's `agent/APPEND_SYSTEM.md` and `agent/models.json`, and
+  the skills in `assets/shared/skills/`. A template holding a `shared-instructions` file also gets
+  [assets/shared/AGENTS.md](assets/shared/AGENTS.md), isolate's one instructions file for every
+  agent (container rules, coding practices, git workflow), as pi's `agent/AGENTS.md` and claude's
+  `CLAUDE.md`; claude never reads an `AGENTS.md` from `~/.claude`. A file already at that path that
+  isolate didn't write, such as pi's old per-folder memory, is moved to `<name>.old` first. Change
+  these in the repo, then rebuild; edits in a store don't survive. A file or whole skill later
+  dropped from a template is not removed from existing stores; delete it there by hand.
 - `projects/<folder name>-<hash>/path` names the folder. A moved folder starts a new store; to keep
   its memory, rename the old `<folder name>-<hash>` directory to the new one's name.
 
-Claude has no template yet, so it keeps using `--config` for its login and settings. Its
-memory and transcripts (`~/.claude/projects`) are still kept per folder: each run mounts
-`projects/<folder name>-<hash>/claude/default/projects/` over that directory, inside whatever config
-is mounted, so `/resume` and memory only show the folder's own sessions. The config directory's
-own `projects/` is hidden, not changed.
+Claude keeps everything in its store: login (`.credentials.json`), `.claude.json` (moved into
+`~/.claude` by `CLAUDE_CONFIG_DIR`), memory and transcripts, so `/resume` and memory only show the
+folder's own sessions. Each folder logs in once, on its first run, and keeps its own login;
+logging in elsewhere doesn't sign it out. Move a store, never copy one: two copies share one
+refresh token, and when one refreshes it the other is logged out. Deleting a store doesn't revoke
+its login; do that from your claude.ai account settings.
+
+With `--config`, claude's `~/.claude/projects` is still kept per folder: each run mounts
+`projects/<folder name>-<hash>/claude/default/projects/` over it, so the shared config's own
+`projects/` is hidden, not changed.
 
 ## Profiles
 
@@ -166,7 +176,7 @@ The agent can use a model server on the host, such as Ollama at
 - **What the agent can still reach:** the mounted folder (read-write; commit or back it up first),
   every value in `--secrets-file`, its config directory, the network, and any host service
   listening on `host.container.internal`. Leave out secrets and config the session doesn't need;
-  the `ablated` profile does this, with its own template (no memory file, no isolate
+  the `ablated` profile does this, with its own template (no isolate
   instructions) and `--network ollama`. Ollama's own API
   is still reachable, so the model can delete or create models there, and `/api/pull` makes the
   host fetch from any registry URL the model names, which can leak data through that URL.
@@ -193,9 +203,9 @@ dev lint   # golangci-lint
 dev fmt    # gofumpt + goimports
 ```
 
-Run `go mod tidy` in a clean checkout (e.g. a `git worktree`): agents write scratch Go packages
-under the gitignored `assets/agents/claude/config/home`, and tidy would add their imports to
-`go.mod`.
+Run `go mod tidy` in a clean checkout (e.g. a `git worktree`): agents used to write scratch Go
+packages under the retired, gitignored `assets/agents/claude/config/home`, and tidy would add
+their imports to `go.mod`.
 
 CI ([.github/workflows/ci.yml](.github/workflows/ci.yml)) runs on every push: `go mod tidy -diff`, a
 `go generate` drift check, lint, `go test -race`, and govulncheck.

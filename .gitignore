@@ -9,19 +9,12 @@
 # wholesale so none of it can be committed.
 /assets/agents/pi/config*/
 
-# Runtime state written into assets/agents/claude/config by claude itself when --config/
-# --config-file are live-mounted at /home/agent/.claude and /home/agent/.claude.json
-# (see run.go). Unlike pi's config, this is ignored wholesale rather than
-# per-file: claude writes account-identifying data (userID, machineID) into
-# both, so nothing it writes should ever be tracked. claude.json.example is
-# the checked-in placeholder; copy it to claude.json to bootstrap.
-/assets/agents/claude/config/home/*
-!/assets/agents/claude/config/home/.gitkeep
-# Skills are checked in; synced/ is claude.ai's per-account copy of its own skills.
-!/assets/agents/claude/config/home/skills/
-/assets/agents/claude/config/home/skills/.trash
-/assets/agents/claude/config/home/skills/synced/
-/assets/agents/claude/config/claude.json
+# claude's retired live config dir, the --config/--config-file pair dev
+# run:claude used to mount. claude's state now lives in a per-folder store too,
+# but a local copy of this may still hold a login (.credentials.json), session
+# history and account-identifying data (userID, machineID in claude.json):
+# ignore it wholesale so none of it can be committed.
+/assets/agents/claude/config/
 
 # Real secrets (GH_TOKEN, ...) passed into the container via --secrets-file
 # (see run.go). The canonical location is

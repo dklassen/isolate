@@ -1,11 +1,9 @@
 package main
 
 import (
-	"bytes"
 	"encoding/json"
 	"errors"
 	iofs "io/fs"
-	"os"
 	"path"
 	"slices"
 	"strings"
@@ -13,27 +11,31 @@ import (
 )
 
 // wantTemplates is every bundled template and its exact file list: a
-// positive list, so auth.json, runtime state, or a models.json among the initial files can't
-// slip in unnoticed.
+// positive list, so credentials (pi's auth.json, claude's .credentials.json),
+// runtime state, or a models.json among the initial files can't slip in
+// unnoticed.
 var wantTemplates = map[string][]string{
+	// shared-instructions: runs get assets/shared/AGENTS.md as the agent's
+	// instructions file (pi's agent/AGENTS.md, claude's CLAUDE.md).
 	"agents/pi/templates/default": {
-		"initial/agent/AGENTS.md",
 		"initial/agent/settings.json",
 		"managed/agent/APPEND_SYSTEM.md",
 		"managed/agent/models.json",
+		"shared-instructions",
 	},
-	// No AGENTS.md or APPEND_SYSTEM.md: the ablated model never sees pi's
-	// memory file or isolate's instructions.
+	// No shared-instructions or APPEND_SYSTEM.md: the ablated model never
+	// sees isolate's instructions.
 	"agents/pi/templates/ablated": {
 		"initial/agent/settings.json",
 		"managed/agent/models.json",
 	},
-}
-
-// agentSkillCopies are the per-agent skills dirs that still duplicate
-// assets/shared/skills; each shared skill must match its copy byte for byte.
-var agentSkillCopies = []string{
-	"assets/agents/claude/config/home/skills",
+	// No .credentials.json or .claude.json: each folder logs in once and
+	// claude writes both itself. A shipped copy would share one login, and
+	// one account's IDs, across every folder.
+	"agents/claude/templates/default": {
+		"initial/settings.json",
+		"shared-instructions",
+	},
 }
 
 // bundledAssets is the embedded tree, so the tests pin what ships in the
@@ -80,46 +82,6 @@ func TestTemplateSettingsDeclareNoPackages(t *testing.T) {
 		// the image's lockfile.
 		if _, ok := settings["packages"]; ok {
 			t.Errorf("%s settings.json declares packages", tmpl)
-		}
-	}
-}
-
-func TestSharedSkillsMatchAgentCopies(t *testing.T) {
-	shared := os.DirFS("assets/shared/skills")
-	skills, err := iofs.ReadDir(shared, ".")
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, dir := range agentSkillCopies {
-		for _, skill := range skills {
-			// only skill dirs are synced; a stray file is not a skill.
-			if skill.IsDir() {
-				assertSameTree(t, shared, os.DirFS(dir), skill.Name(), dir)
-			}
-		}
-	}
-}
-
-// assertSameTree fails unless root holds the same files with the same bytes
-// in want and got; gotName names got in messages.
-func assertSameTree(t *testing.T, want, got iofs.FS, root, gotName string) {
-	t.Helper()
-	wantFiles := filesUnder(t, want, root)
-	if gotFiles := filesUnder(t, got, root); !slices.Equal(gotFiles, wantFiles) {
-		t.Errorf("%s/%s holds %q, want %q", gotName, root, gotFiles, wantFiles)
-		return
-	}
-	for _, f := range wantFiles {
-		a, err := iofs.ReadFile(want, path.Join(root, f))
-		if err != nil {
-			t.Fatal(err)
-		}
-		b, err := iofs.ReadFile(got, path.Join(root, f))
-		if err != nil {
-			t.Fatal(err)
-		}
-		if !bytes.Equal(a, b) {
-			t.Errorf("%s/%s/%s differs", gotName, root, f)
 		}
 	}
 }

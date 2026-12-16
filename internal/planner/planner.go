@@ -65,7 +65,7 @@ type RunRequest struct {
 	Config string
 
 	// ConfigFile is a single host config file, live-mounted read-write
-	// as the agent's top-level config file (claude's ~/.claude.json).
+	// as the agent's top-level config file (claude's .claude.json).
 	// Only agents that have one support it.
 	ConfigFile string
 
