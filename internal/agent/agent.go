@@ -29,6 +29,14 @@ type Agent struct {
 	// SessionsDir is the container-side session-history directory, or "" if
 	// the agent has none.
 	SessionsDir string
+	// SkillsDir is the container-side directory the agent loads skills
+	// from, inside ConfigDir, or "" if the agent has none.
+	SkillsDir string
+	// ProjectsDir is the container-side directory, inside ConfigDir, where
+	// the agent keeps state per working directory (claude's memory and
+	// transcripts), or "" if it has none. The working directory is always
+	// /workspace, so without a per-folder mount every folder shares it.
+	ProjectsDir string
 }
 
 // agentHome is the home of the unprivileged user entrypoint.sh runs agents as;
@@ -40,11 +48,13 @@ var agents = map[string]*Agent{
 		Name:        "pi",
 		ConfigDir:   agentHome + "/.pi",
 		SessionsDir: agentHome + "/.pi/agent/sessions",
+		SkillsDir:   agentHome + "/.pi/agent/skills",
 	},
 	"claude": {
-		Name:       "claude",
-		ConfigDir:  agentHome + "/.claude",
-		ConfigFile: agentHome + "/.claude.json",
+		Name:        "claude",
+		ConfigDir:   agentHome + "/.claude",
+		ConfigFile:  agentHome + "/.claude.json",
+		ProjectsDir: agentHome + "/.claude/projects",
 	},
 }
 

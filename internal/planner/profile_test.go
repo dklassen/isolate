@@ -1,6 +1,7 @@
 package planner
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -21,5 +22,30 @@ func TestLoadProfileRejectsUnknownKeys(t *testing.T) {
 	_, err := loadProfile(writeProfile(t, `{"`+typo+`": "ollama"}`))
 	if err == nil || !strings.Contains(err.Error(), typo) {
 		t.Fatalf("err = %v, want it to name the unknown key", err)
+	}
+}
+
+func TestLoadProfileResolvesPathsAbsoluteFromRelativeProfile(t *testing.T) {
+	profile := writeProfile(t, `{"config": "cfg", "secrets-file": ["s.env"]}`)
+	t.Chdir(filepath.Dir(profile))
+	p, err := loadProfile("./profile.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	abs, err := filepath.Abs(".")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := filepath.Join(abs, "cfg"); p.Config != want {
+		t.Errorf("config = %q, want %q", p.Config, want)
+	}
+	if want := filepath.Join(abs, "s.env"); len(p.SecretsFiles) != 1 || p.SecretsFiles[0] != want {
+		t.Errorf("secrets-file = %q, want [%q]", p.SecretsFiles, want)
+	}
+}
+
+func TestLoadProfileRejectsEmptyPath(t *testing.T) {
+	if _, err := loadProfile(""); !errors.Is(err, errEmptyPath) {
+		t.Fatalf("err = %v, want errEmptyPath", err)
 	}
 }

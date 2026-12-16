@@ -172,6 +172,9 @@ func runPipeline(ctx context.Context, p planner.Planner, req planner.RunRequest,
 	fmt.Fprintln(out, "--- Container Sandbox Active ---")
 	fmt.Fprintf(out, "Isolating to: %s\n", pl.AbsTarget)
 	fmt.Fprintf(out, "Network: %s\n", pl.Network)
+	if pl.StateDir != "" {
+		fmt.Fprintf(out, "Agent state: %s\n", pl.StateDir)
+	}
 	if pl.RunLogDir != "" {
 		fmt.Fprintf(out, "Firewall log: %s\n", pl.RunLogDir)
 	}
@@ -199,7 +202,7 @@ func runCmd(rf *runFlags, folder string, agentArgs []string) {
 	// context.Background: signals stay at their default disposition until
 	// the signal-handling RFC decides shutdown policy (the daemon already
 	// tears the container down when this process or the container CLI dies).
-	exitCode, err := runPipeline(context.Background(), planner.New(), req, container.NewAppleRuntime, os.Stdout)
+	exitCode, err := runPipeline(context.Background(), planner.New(bundledTemplates()), req, container.NewAppleRuntime, os.Stdout)
 	must(err)
 	if exitCode != 0 {
 		os.Exit(exitCode)

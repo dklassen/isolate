@@ -1,5 +1,9 @@
 FROM node:lts-slim
 
+# ripgrep and fd-find: pi's search tools look in <agent-dir>/bin, then PATH
+# (accepting Debian's fdfind), and only then download from GitHub, which the
+# ollama network blocks. A new folder's config store has no bin/.
+
 # Bootstrap Go toolchain. This is NOT the version used to build project code — it's only a
 # launcher. GOTOOLCHAIN=auto is Go's default (unset here, so it applies), so when entrypoint.sh
 # runs `go mod download` against a mounted project's go.mod, the go command transparently
@@ -11,9 +15,11 @@ RUN set -eux; \
   apt-get update; \
   apt-get install -y --no-install-recommends \
   curl \
+  fd-find \
   git \
   iptables \
   jq \
+  ripgrep \
   ssh \
   ulogd2 \
   ulogd2-json \
@@ -64,10 +70,10 @@ COPY ulogd.conf /etc/ulogd.conf
 # is FirewallLogDir in internal/network/network.go; TestContainerfileCreatesFirewallLogDir
 # checks they match.
 RUN install -d -m 700 /var/log/isolate
-# Per-agent start scripts, copied by name rather than as agents/: each
-# agents/<agent>/config/ beside them is the host config directory mounted
-# at run time, holding credentials and session history that must never be
-# baked into the image (.dockerignore also keeps it out of the build).
+# Per-agent start scripts, copied by name rather than as agents/: claude's
+# agents/claude/config/ beside them is the host config directory mounted at
+# run time, holding credentials and session history that must never be baked
+# into the image (.dockerignore also keeps it out of the build).
 COPY agents/pi/start.sh /opt/isolate/agents/pi/
 COPY agents/claude/start.sh /opt/isolate/agents/claude/
 RUN chmod +x /entrypoint.sh /opt/isolate/agents/*/start.sh

@@ -75,12 +75,13 @@ commands:
   run:
     desc: "Run isolate with the pi agent (usage: dev run <folder> [isolate flags])"
     # No secrets file: offline, the agent can't use its tokens, only leak
-    # them to the host services it can still reach.
+    # them to the host services it can still reach. No --config: isolate
+    # mounts the folder's own config store (README "Agent state").
     depends: [system:check, bin:check]
     run: |
       firewall_log="${XDG_DATA_HOME:-$HOME/.local/share}/isolate/firewall"
       mkdir -p "$firewall_log"
-      exec "./$ISOLATE_BIN" run --agent pi --config assets/agents/pi/config --firewall-log "$firewall_log" "$@"
+      exec "./$ISOLATE_BIN" run --agent pi --firewall-log "$firewall_log" "$@"
 
   run:claude:
     desc: "Run isolate with the Claude Code agent, using assets/agents/claude/config for config (usage: dev run:claude <folder> [isolate flags])"

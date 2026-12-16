@@ -12,9 +12,12 @@ import (
 )
 
 const (
-	// HostOnlyNetwork is created once by `dev up`.
+	// HostOnlyNetwork is created once by `dev up`; keep in sync with
+	// ISOLATE_HOST_ONLY_NETWORK in dev.yaml.
 	HostOnlyNetwork = "isolate-host-only"
-	ollamaPort      = 11434
+	// DefaultNetwork is the runtime's default network: internet and host.
+	DefaultNetwork = container.DefaultNetwork
+	ollamaPort     = 11434
 	// FirewallLogDir is where entrypoint.sh's ulogd writes the packets the
 	// Ollama firewall drops; rendered into assets/ulogd.conf by
 	// `isolate generate`.
@@ -58,10 +61,13 @@ func Parse(s string) (Mode, error) {
 
 // Apply puts spec in mode m.
 func (m Mode) Apply(spec *container.Spec) {
-	if m != Open {
+	switch m {
+	case Open:
+		spec.Network = DefaultNetwork
+	case Host:
 		spec.Network = HostOnlyNetwork
-	}
-	if m == Ollama {
+	case Ollama:
+		spec.Network = HostOnlyNetwork
 		// entrypoint.sh needs NET_ADMIN to install the firewall, then drops
 		// it before starting the agent so the agent can't remove the rules.
 		spec.Caps = append(spec.Caps, "NET_ADMIN")

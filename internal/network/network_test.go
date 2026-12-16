@@ -58,3 +58,11 @@ func TestModeApply(t *testing.T) {
 		})
 	}
 }
+
+func TestApplyOpenClearsANetworkAlreadySet(t *testing.T) {
+	spec := container.Spec{Network: HostOnlyNetwork}
+	Open.Apply(&spec)
+	if spec.Network != DefaultNetwork {
+		t.Fatalf("Network = %q, want DefaultNetwork", spec.Network)
+	}
+}

@@ -11,6 +11,7 @@
 # `container build` reads. Deliberately a plain denylist with no `!`
 # re-includes, which it resolves differently from Docker (apple/container#1800).
 agents/claude/config/
+# pi's retired live config dirs, which a local checkout may still hold.
 agents/pi/config/
 agents/pi/config-ablated/
 profiles/

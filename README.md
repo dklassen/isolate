@@ -4,8 +4,8 @@ Runs an AI coding agent ([Claude Code](https://www.npmjs.com/package/@anthropic-
 [`pi`](https://www.npmjs.com/package/@earendil-works/pi-coding-agent)) on a Mac inside a VM.
 
 - **One mounted folder** at `/workspace`, the only host path the agent can change.
-- **Optional persistent config** for the agent (settings, login, session history), mounted from a
-  directory you choose instead of your real one.
+- **Persistent config per folder** for the agent (settings, memory, session history), kept
+  outside the folder, or mounted from a directory you choose instead of your real one.
 - **Optional secrets file** (e.g. `GH_TOKEN`) passed in via environment variables
 - **Pinned toolchain**: Node, Go, git, `jq`, ssh, `gh`, and both agents with their extensions at
   locked versions.
@@ -52,7 +52,7 @@ isolate run <folder> [--profile <file>] [--agent pi|claude] [--model <model>]
 | `--agent`        | `pi` (default) or `claude`                                                        |
 | `--model`        | Passed to the agent as `--model`, e.g. `ollama/qwen3-coder:30b` for pi            |
 | `--network`      | `ollama` (default), `host` or `open`; see [Network modes](#network-modes)         |
-| `--config`       | Host dir mounted read-write as the agent's config dir (`~/.pi`, `~/.claude`)      |
+| `--config`       | Host dir mounted read-write as the agent's config dir (`~/.pi`, `~/.claude`); replaces the [agent state](#agent-state) store |
 | `--config-file`  | Host file mounted as `~/.claude.json` (claude only; must exist)                   |
 | `--sessions`     | Host dir mounted as pi's session history (pi only)                                |
 | `--firewall-log` | Existing host dir; each run logs the `ollama` firewall's drops to its own subdir  |
@@ -60,26 +60,55 @@ isolate run <folder> [--profile <file>] [--agent pi|claude] [--model <model>]
 | `--memory`       | VM memory limit, default `4g`; `--memory=` for none                               |
 
 The folder is created if missing; if it contains a `go.mod`, dependencies are downloaded first.
-`dev run` fills in the checked-in config paths, keeps firewall logs under
-`${XDG_DATA_HOME:-~/.local/share}/isolate/firewall`, and passes no secrets. `run:claude` also
-passes `assets/env/secrets.env` if present (template:
+`dev run` keeps firewall logs under `${XDG_DATA_HOME:-~/.local/share}/isolate/firewall` and
+passes no secrets. `run:claude` fills in the checked-in claude config paths and also passes
+`assets/env/secrets.env` if present (template:
 [secrets.env.example](assets/env/secrets.env.example)).
 
 For Claude Code, copy `assets/agents/claude/config/claude.json.example` to `claude.json` once, then
 run `/login` inside the first session; the login persists in the mounted config directory.
 
+### Agent state
+
+Without `--config`, pi's config directory is a store kept per folder, outside it:
+
+```
+${XDG_DATA_HOME:-~/.local/share}/isolate/projects/<folder name>-<hash>/pi/<template>/
+```
+
+A template is the starting config a store is built from: a directory in
+`assets/agents/<agent>/templates/<template>/`, built into isolate. pi uses the `default` template
+unless a [profile](#profiles) names another. The first run creates the store; the run banner
+prints its path. Nothing is written into the folder itself. A template has two halves:
+
+- `initial/`: `agent/AGENTS.md` and `agent/settings.json` are written once and then belong to the
+  agent: pi keeps what it learns about the project there.
+- `managed/`: `agent/APPEND_SYSTEM.md` (isolate's instructions), `agent/models.json` and the
+  skills in `assets/shared/skills/` are rewritten on every run. Change them in the template, then
+  rebuild; edits in a store don't survive. A file or whole skill later dropped from a template is
+  not removed from existing stores; delete it there by hand.
+- `projects/<folder name>-<hash>/path` names the folder. A moved folder starts a new store; to keep
+  its memory, rename the old `<folder name>-<hash>` directory to the new one's name.
+
+Claude has no template yet, so it keeps using `--config` for its login and settings. Its
+memory and transcripts (`~/.claude/projects`) are still kept per folder: each run mounts
+`projects/<folder name>-<hash>/claude/default/projects/` over that directory, inside whatever config
+is mounted, so `/resume` and memory only show the folder's own sessions. The config directory's
+own `projects/` is hidden, not changed.
+
 ## Profiles
 
-A profile saves one setup of agent, model, network and config, so each one can run against its
-own config directory without sharing logins, sessions or extensions with the others. Keys are the
-flag names, and relative paths are relative to the profile file:
+A profile saves one setup of agent, model, network and config. Keys are the flag names, and
+relative paths are relative to the profile file. `template` (no flag) names the
+[template](#agent-state) its store is built from. Each template gets its own store per folder,
+so the profile shares no memory, sessions or settings with runs that use another template:
 
 ```json
 {
   "agent": "pi",
-  "model": "sketch/my-ablated-model:latest",
+  "model": "ollama/qwen3-coder:30b",
   "network": "ollama",
-  "config": "../agents/pi/config-ablated"
+  "template": "ablated"
 }
 ```
 
@@ -87,7 +116,9 @@ flag names, and relative paths are relative to the profile file:
 dev run:profile ablated -- <folder>   # assets/profiles/ablated.json
 ```
 
-A model named in `model` must also be listed in that config's `agent/models.json` (pi).
+An unknown template name fails the run. A model named in `model` must also be listed in the
+template's `managed/agent/models.json` (pi). A `config` in the
+profile replaces the store, as `--config` does.
 
 ## Network modes
 
@@ -133,9 +164,10 @@ The agent can use a model server on the host, such as Ollama at
 - **No refusals:** the model will follow destructive or exfiltrating instructions, including ones
   injected through files, web pages or tool output it reads. isolate is the only safeguard left.
 - **What the agent can still reach:** the mounted folder (read-write; commit or back it up first),
-  every value in `--secrets-file`, the `--config` directory, the network, and any host service
+  every value in `--secrets-file`, its config directory, the network, and any host service
   listening on `host.container.internal`. Leave out secrets and config the session doesn't need;
-  the `ablated` profile does this, with its own config and `--network ollama`. Ollama's own API
+  the `ablated` profile does this, with its own template (no memory file, no isolate
+  instructions) and `--network ollama`. Ollama's own API
   is still reachable, so the model can delete or create models there, and `/api/pull` makes the
   host fetch from any registry URL the model names, which can leak data through that URL.
 - **Model files run on the host, outside isolate:** prefer GGUF or safetensors over pickle weights
