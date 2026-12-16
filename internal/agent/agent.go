@@ -29,6 +29,19 @@ type Agent struct {
 	// SessionsDir is the container-side session-history directory, or "" if
 	// the agent has none.
 	SessionsDir string
+	// SkillsDir is the container-side directory the agent loads skills
+	// from, inside ConfigDir, or "" if the agent has none.
+	SkillsDir string
+	// ProjectsDir is the container-side directory, inside ConfigDir, where
+	// the agent keeps state per working directory (claude's memory and
+	// transcripts), or "" if it has none. The working directory is always
+	// /workspace, so without a per-folder mount every folder shares it.
+	ProjectsDir string
+	// InstructionsFile is the container-side path, inside ConfigDir, where the
+	// agent reads user-level instructions; a template marked with
+	// shared-instructions gets assets/shared/AGENTS.md written there. "" if
+	// the agent has none.
+	InstructionsFile string
 }
 
 // agentHome is the home of the unprivileged user entrypoint.sh runs agents as;
@@ -37,14 +50,24 @@ const agentHome = "/home/agent"
 
 var agents = map[string]*Agent{
 	"pi": {
-		Name:        "pi",
-		ConfigDir:   agentHome + "/.pi",
-		SessionsDir: agentHome + "/.pi/agent/sessions",
+		Name:             "pi",
+		ConfigDir:        agentHome + "/.pi",
+		SessionsDir:      agentHome + "/.pi/agent/sessions",
+		SkillsDir:        agentHome + "/.pi/agent/skills",
+		InstructionsFile: agentHome + "/.pi/agent/AGENTS.md",
 	},
 	"claude": {
-		Name:       "claude",
-		ConfigDir:  agentHome + "/.claude",
-		ConfigFile: agentHome + "/.claude.json",
+		Name:      "claude",
+		ConfigDir: agentHome + "/.claude",
+		// Inside ConfigDir, not claude's usual ~/.claude.json, so the
+		// folder's store holds it with no mount of its own: start.sh sets
+		// CLAUDE_CONFIG_DIR, which moves the file there.
+		ConfigFile:  agentHome + "/.claude/.claude.json",
+		SkillsDir:   agentHome + "/.claude/skills",
+		ProjectsDir: agentHome + "/.claude/projects",
+		// claude reads ~/.claude/CLAUDE.md, never ~/.claude/AGENTS.md: its
+		// AGENTS.md fallback looks only in the project's own dirs.
+		InstructionsFile: agentHome + "/.claude/CLAUDE.md",
 	},
 }
 

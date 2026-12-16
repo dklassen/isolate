@@ -59,7 +59,7 @@ func newRunFlags(fs *pflag.FlagSet) *runFlags {
 		model:        fs.String(flagModel, "", "Model passed to the agent as --model (e.g. ollama/qwen3-coder:30b for pi); empty uses the agent's configured default"),
 		network:      fs.String(flagNetwork, network.Ollama.String(), "Network access: ollama (only the host's Ollama port), host (host only, no internet), or open (internet and host)"),
 		config:       fs.String(flagConfig, "", "Path to an existing host config directory, live-mounted read-write as the agent's config directory (session history, installed extensions, and other runtime writes persist back to this directory)"),
-		configFile:   fs.String(flagConfigFile, "", "Path to a single host config file, live-mounted read-write as the agent's top-level config file (only supported by agents that have one, e.g. claude's ~/.claude.json)"),
+		configFile:   fs.String(flagConfigFile, "", "Path to a single host config file, live-mounted read-write as the agent's top-level config file (only supported by agents that have one, e.g. claude's .claude.json)"),
 		sessions:     fs.String(flagSessions, "", "Path to a host directory to live-mount as the agent's session history directory, persisting sessions across runs (only supported by agents with a separate sessions directory, e.g. pi)"),
 		firewallLog:  fs.String(flagFirewallLog, "", "Path to an existing host directory; each run creates its own <time>-<agent>-<suffix> subdirectory there, mounted at "+network.FirewallLogDir+", where packets dropped by the firewall are logged as JSON lines (firewall.json); only --network ollama has a firewall, so in other modes it stays empty"),
 		memory:       fs.String(flagMemory, "4g", "Memory limit passed to 'container run --memory' (e.g. 4g); set empty to run without a limit"),
@@ -172,6 +172,9 @@ func runPipeline(ctx context.Context, p planner.Planner, req planner.RunRequest,
 	fmt.Fprintln(out, "--- Container Sandbox Active ---")
 	fmt.Fprintf(out, "Isolating to: %s\n", pl.AbsTarget)
 	fmt.Fprintf(out, "Network: %s\n", pl.Network)
+	if pl.StateDir != "" {
+		fmt.Fprintf(out, "Agent state: %s\n", pl.StateDir)
+	}
 	if pl.RunLogDir != "" {
 		fmt.Fprintf(out, "Firewall log: %s\n", pl.RunLogDir)
 	}
@@ -199,7 +202,7 @@ func runCmd(rf *runFlags, folder string, agentArgs []string) {
 	// context.Background: signals stay at their default disposition until
 	// the signal-handling RFC decides shutdown policy (the daemon already
 	// tears the container down when this process or the container CLI dies).
-	exitCode, err := runPipeline(context.Background(), planner.New(), req, container.NewAppleRuntime, os.Stdout)
+	exitCode, err := runPipeline(context.Background(), planner.New(bundledTemplates()), req, container.NewAppleRuntime, os.Stdout)
 	must(err)
 	if exitCode != 0 {
 		os.Exit(exitCode)

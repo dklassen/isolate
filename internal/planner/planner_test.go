@@ -43,6 +43,12 @@ func TestPlan(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	dataHome := t.TempDir()
+	t.Setenv("XDG_DATA_HOME", dataHome)
+	claudeProjects := container.Mount{
+		Host:   filepath.Join(dataHome, "isolate", "projects", storeKey(resolvedFolder), "claude", "default", "projects"),
+		Target: claude.ProjectsDir,
+	}
 	configDir := filepath.Join(dir, "config")
 	if err := os.Mkdir(configDir, 0o750); err != nil {
 		t.Fatal(err)
@@ -135,6 +141,7 @@ func TestPlan(t *testing.T) {
 			Mounts: []container.Mount{
 				{Host: resolvedFolder, Target: "/workspace"},
 				{Host: claudeJSON, Target: claude.ConfigFile},
+				claudeProjects,
 			},
 			Memory:  "4g",
 			Command: []string{"claude"},
@@ -175,6 +182,14 @@ func TestPlan(t *testing.T) {
 		req:     planner.RunRequest{Folder: folder, Agent: "claude", Network: network.Open.String(), ConfigFile: filepath.Join(dir, "missing.json")},
 		wantErr: iofs.ErrNotExist,
 	}, {
+		name:    "empty folder is rejected, not taken as the working dir",
+		req:     planner.RunRequest{Folder: "", Agent: "pi", Network: network.Open.String()},
+		wantMsg: "<folder>: empty path",
+	}, {
+		name:    "empty secrets file is rejected, not taken as the working dir",
+		req:     planner.RunRequest{Folder: folder, Agent: "pi", Network: network.Open.String(), SecretsFiles: []string{""}},
+		wantMsg: "--secrets-file: empty path",
+	}, {
 		name:    "missing config dir",
 		req:     planner.RunRequest{Folder: folder, Agent: "pi", Network: network.Open.String(), Config: filepath.Join(dir, "nope")},
 		wantErr: iofs.ErrNotExist,
@@ -212,7 +227,7 @@ func TestPlan(t *testing.T) {
 			}
 			// The same injected clock must not reuse the dir name: the
 			// random suffix is what keeps concurrent runs apart.
-			again, err := planner.NewForTest(okLookPath, fixedNow).Plan(req)
+			again, err := planner.NewForTest(okLookPath, fixedNow, nil).Plan(req)
 			if err != nil {
 				t.Fatalf("second Plan: %v", err)
 			}
@@ -269,6 +284,7 @@ func TestPlan(t *testing.T) {
 			Mounts: []container.Mount{
 				{Host: resolvedFolder, Target: "/workspace"},
 				{Host: filepath.Join(profDir, "config"), Target: claude.ConfigDir},
+				claudeProjects,
 			},
 			EnvFiles: []string{filepath.Join(profDir, "a.env"), secrets},
 			Memory:   "4g",
@@ -346,7 +362,7 @@ func TestPlan(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			req := tt.req
 			req.TTY = false
-			pl, err := planner.NewForTest(tt.lookPath, tt.now).Plan(req)
+			pl, err := planner.NewForTest(tt.lookPath, tt.now, nil).Plan(req)
 			if tt.wantErr != nil || tt.wantMsg != "" {
 				if err == nil || (tt.wantErr != nil && !errors.Is(err, tt.wantErr)) {
 					t.Fatalf("err = %v, want it to match %v", err, tt.wantErr)

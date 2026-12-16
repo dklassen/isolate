@@ -31,6 +31,9 @@ const (
 	// editing one place; dev.yaml's ISOLATE_IMAGE_REF still needs to be
 	// kept in sync (its comment tracks this).
 	ImageRef = "isolate-agents:" + version.Version
+	// DefaultNetwork is Spec.Network for the runtime's default network
+	// (internet and host); a run on it passes no --network.
+	DefaultNetwork = ""
 )
 
 var (
@@ -43,7 +46,7 @@ var (
 type Spec struct {
 	// Image is the image reference to run.
 	Image string
-	// Network is "" for the runtime's default network.
+	// Network is the network to attach to, or DefaultNetwork.
 	Network string
 	// HostAlias is the name the container reaches the host by, registered
 	// to resolve to HostAliasIP.
@@ -103,7 +106,7 @@ func (r appleRuntime) Check(ctx context.Context, spec Spec) error {
 			return err
 		}
 	}
-	if spec.Network != "" {
+	if spec.Network != DefaultNetwork {
 		return r.checkNetwork(ctx, spec.Network)
 	}
 	return nil
@@ -132,7 +135,7 @@ func (r appleRuntime) runArgs(spec Spec) []string {
 	for _, m := range spec.Mounts {
 		args = append(args, "-v", m.Host+":"+m.Target)
 	}
-	if spec.Network != "" {
+	if spec.Network != DefaultNetwork {
 		args = append(args, "--network", spec.Network)
 	}
 	for _, cp := range spec.Caps {

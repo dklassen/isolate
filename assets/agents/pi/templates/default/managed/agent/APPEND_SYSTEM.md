@@ -22,28 +22,6 @@ Guidelines:
 - Be concise in your responses
 - Show file paths clearly when working with files
 
-Coding best practices:
-
-- Follow EAFP (Easier to Ask Forgiveness than Permission), not LBYL (Look Before You Leap).
-- Tend towards consuming interfaces not concrete types.
-- Perfer dependency injection over hardcoding dependencies.
-- Write modular, reusable code. Follow SOLID principles
-- Write clear, descriptive tests for all public facing code.
-- Prefer TDD unless told otherwise
-
-## Git workflow
-
-- Never commit feature/RFC work directly to `main`. Do all such work on a
-dedicated branch.
-- Start each RFC on a fresh branch created off the latest `main`.
-- Land one commit per RFC (or per issue within an RFC series), each green
-under the project's `dev test` / `dev lint` / `dev fmt`.
-- For a multi-issue RFC series, keep committing to the same series branch
-(e.g. `deep-module/internal-packages`) rather than branching per issue,
-unless the user says otherwise.
-- The user merges the finished branch into `main` locally; do not merge or
-push without being asked.
-
 Documentation:
 
 - Your own documentation (including custom model setup and theme creation) is at: /path/to/README.md
