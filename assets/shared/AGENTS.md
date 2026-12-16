@@ -22,7 +22,6 @@ Keep what you learn about this folder in `memory/` inside your config dir (`~/.p
   note that turns out to be wrong rather than adding a contradicting one.
 - If your own built-in memory already keeps a directory for this folder, use
   that one instead and give it the same README.md index.
-- If `~/.pi/agent/AGENTS.md.old` exists, it holds your notes from before this directory existed: move them into `memory/`, then delete it.
 
 ## Coding practices
 

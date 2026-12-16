@@ -655,7 +655,8 @@ func instructionsTemplates() fstest.MapFS {
 }
 
 // Every agent gets the one shared AGENTS.md, at the path it reads, rewritten
-// on every run; a template that doesn't opt in gets none.
+// on every run over whatever is there (notes belong in memory/, not here); a
+// template that doesn't opt in gets none.
 func TestPlanWritesSharedInstructions(t *testing.T) {
 	_, folder := stateEnv(t)
 	store := mustPlan(t, instructionsTemplates(), planner.RunRequest{Folder: folder}).StateDir
@@ -663,13 +664,10 @@ func TestPlanWritesSharedInstructions(t *testing.T) {
 	if got := readFile(t, agentsMD); got != "# isolate\nrules\n" {
 		t.Fatalf("AGENTS.md = %q, want the shared instructions", got)
 	}
-	writeFile(t, agentsMD, "# isolate\nhand edit\n")
+	writeFile(t, agentsMD, "# my notes\nlearned\n")
 	mustPlan(t, instructionsTemplates(), planner.RunRequest{Folder: folder})
 	if got := readFile(t, agentsMD); got != "# isolate\nrules\n" {
-		t.Errorf("AGENTS.md = %q, want it restored", got)
-	}
-	if _, err := os.Stat(agentsMD + ".old"); !errors.Is(err, iofs.ErrNotExist) {
-		t.Errorf("an edited copy of the instructions was set aside (err %v), want it overwritten", err)
+		t.Errorf("AGENTS.md = %q, want the shared instructions back", got)
 	}
 
 	profile := filepath.Join(t.TempDir(), "ablated.json")
@@ -677,27 +675,5 @@ func TestPlanWritesSharedInstructions(t *testing.T) {
 	ablated := mustPlan(t, instructionsTemplates(), planner.RunRequest{Folder: folder, ProfilePath: profile}).StateDir
 	if _, err := os.Stat(filepath.Join(ablated, filepath.FromSlash("agent/AGENTS.md"))); !errors.Is(err, iofs.ErrNotExist) {
 		t.Errorf("ablated store got the shared instructions (err %v)", err)
-	}
-}
-
-// pi's per-folder memory used to live at the path the instructions now take;
-// it is moved aside once, not overwritten.
-func TestPlanSetsAsideOldMemoryForSharedInstructions(t *testing.T) {
-	dataHome, folder := stateEnv(t)
-	resolved, err := filepath.EvalSymlinks(folder)
-	if err != nil {
-		t.Fatal(err)
-	}
-	store := filepath.Join(dataHome, "isolate", "projects", storeKey(resolved), "pi", "default")
-	agentsMD := filepath.Join(store, filepath.FromSlash("agent/AGENTS.md"))
-	writeFile(t, agentsMD, "# Project memory\nlearned\n")
-
-	mustPlan(t, instructionsTemplates(), planner.RunRequest{Folder: folder})
-
-	if got := readFile(t, agentsMD+".old"); got != "# Project memory\nlearned\n" {
-		t.Errorf("AGENTS.md.old = %q, want the old memory", got)
-	}
-	if got := readFile(t, agentsMD); got != "# isolate\nrules\n" {
-		t.Errorf("AGENTS.md = %q, want the shared instructions", got)
 	}
 }

@@ -88,10 +88,10 @@ prints its path. Nothing is written into the folder itself. A template has two h
   the skills in `assets/shared/skills/`. A template holding a `shared-instructions` file also gets
   [assets/shared/AGENTS.md](assets/shared/AGENTS.md), isolate's one instructions file for every
   agent (container rules, coding practices, git workflow), as pi's `agent/AGENTS.md` and claude's
-  `CLAUDE.md`; claude never reads an `AGENTS.md` from `~/.claude`. A file already at that path that
-  isolate didn't write, such as pi's old per-folder memory, is moved to `<name>.old` first. Change
-  these in the repo, then rebuild; edits in a store don't survive. A file or whole skill later
-  dropped from a template is not removed from existing stores; delete it there by hand.
+  `CLAUDE.md`; claude never reads an `AGENTS.md` from `~/.claude`. It overwrites whatever is at
+  that path, including notes an agent wrote there: those belong in `memory/`. Change these in the
+  repo, then rebuild; edits in a store don't survive. A file or whole skill later dropped from a
+  template is not removed from existing stores; delete it there by hand.
 - `projects/<folder name>-<hash>/path` names the folder. A moved folder starts a new store; to keep
   its memory, rename the old `<folder name>-<hash>` directory to the new one's name.
 

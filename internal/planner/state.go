@@ -1,7 +1,6 @@
 package planner
 
 import (
-	"bytes"
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
@@ -470,9 +469,8 @@ func prune(fsys iofs.FS, src, rootDir, dst string) error {
 }
 
 // syncInstructions writes sharedInstructions to ag's InstructionsFile in dir
-// when tmplDir carries instructionsMarker. A file already there that isn't a
-// copy of them (pi's old per-folder memory, kept at the same path) is moved
-// to <name>.old first, once, rather than overwritten.
+// when tmplDir carries instructionsMarker, over whatever is there: the file
+// tells the agent it is rewritten every run and to keep notes in memory/.
 func syncInstructions(templates iofs.FS, tmplDir string, ag *agent.Agent, dir string) error {
 	if _, err := iofs.Stat(templates, path.Join(tmplDir, instructionsMarker)); errors.Is(err, iofs.ErrNotExist) {
 		return nil
@@ -486,41 +484,5 @@ func syncInstructions(templates iofs.FS, tmplDir string, ag *agent.Agent, dir st
 	if err != nil {
 		return fmt.Errorf("%w", err)
 	}
-	shipped, err := iofs.ReadFile(templates, sharedInstructions)
-	if err != nil {
-		return fmt.Errorf("%w", err)
-	}
-	if err := setAsideForeign(dir, name, shipped); err != nil {
-		return err
-	}
 	return copyInto(templates, sharedInstructions, dir, name, overwrite)
-}
-
-// setAsideForeign renames name in rootDir to name+".old" when it is a regular
-// file whose first line differs from shipped's and no .old file exists yet:
-// it was not written by isolate, so it may hold the agent's own notes.
-func setAsideForeign(rootDir, name string, shipped []byte) error {
-	root, err := os.OpenRoot(rootDir)
-	if err != nil {
-		return fmt.Errorf("%w", err)
-	}
-	defer root.Close()
-	if info, err := root.Lstat(name); err != nil || !info.Mode().IsRegular() {
-		return nil // missing, or something replaceFile clears anyway
-	}
-	if _, err := root.Lstat(name + ".old"); err == nil {
-		return nil
-	}
-	existing, err := root.ReadFile(name)
-	if err != nil {
-		return fmt.Errorf("%w", err)
-	}
-	firstLine := func(b []byte) []byte { line, _, _ := bytes.Cut(b, []byte("\n")); return line }
-	if bytes.Equal(firstLine(existing), firstLine(shipped)) {
-		return nil
-	}
-	if err := root.Rename(name, name+".old"); err != nil {
-		return fmt.Errorf("%w", err)
-	}
-	return nil
 }
