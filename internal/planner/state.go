@@ -110,33 +110,40 @@ func (p Planner) resolveTemplate(ag *agent.Agent, tmpl string) (name string, bun
 	if tmpl == "" {
 		tmpl = defaultTemplate
 	}
-	hasTemplates, err := p.hasTemplate(fmt.Sprintf(templatesDirFmt, ag.Name))
-	if err != nil || !hasTemplates {
+	names, err := p.templateNames(ag)
+	if err != nil || len(names) == 0 {
 		return defaultTemplate, false, err
 	}
-	bundled, err = p.hasTemplate(path.Join(fmt.Sprintf(templatesDirFmt, ag.Name), tmpl))
-	switch {
-	case err != nil:
-		return "", false, err
-	case !bundled && tmpl != defaultTemplate:
+	// An exact match against the template dirs, never a path lookup: the
+	// name becomes a store path, and ".", ".." or "a/b" would point it at a
+	// parent of other stores or another agent's template.
+	bundled = slices.Contains(names, tmpl)
+	if !bundled && tmpl != defaultTemplate {
 		return "", false, fmt.Errorf("--profile: template %q %w for agent %q", tmpl, errUnknownTemplate, ag.Name)
 	}
 	return tmpl, bundled, nil
 }
 
-// hasTemplate reports whether name exists in the bundled templates.
-func (p Planner) hasTemplate(name string) (bool, error) {
+// templateNames lists ag's bundled templates: the dirs directly under its
+// templates dir. None (nil) when it has no templates dir.
+func (p Planner) templateNames(ag *agent.Agent) ([]string, error) {
 	if p.templates == nil {
-		return false, nil
+		return nil, nil
 	}
-	_, err := iofs.Stat(p.templates, name)
+	entries, err := iofs.ReadDir(p.templates, fmt.Sprintf(templatesDirFmt, ag.Name))
 	if errors.Is(err, iofs.ErrNotExist) {
-		return false, nil
+		return nil, nil
 	}
 	if err != nil {
-		return false, fmt.Errorf("agent state: %w", err)
+		return nil, fmt.Errorf("agent state: %w", err)
 	}
-	return true, nil
+	var names []string
+	for _, e := range entries {
+		if e.IsDir() {
+			names = append(names, e.Name())
+		}
+	}
+	return names, nil
 }
 
 // agentState returns absTarget's central config store for ag under the

@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"testing/fstest"
@@ -397,6 +398,36 @@ func TestPlanProfileNamesTemplate(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(pl.StateDir, filepath.FromSlash("agent/notes.md"))); !errors.Is(err, iofs.ErrNotExist) {
 		t.Errorf("notes.md from another template leaked into the ablated store (err %v)", err)
+	}
+}
+
+// A template name is one bundled template dir, never a path: ".", ".." or a
+// name with a separator would point the store at a parent of other stores
+// (".." is the whole folder's entry, claude's credentials included) or at
+// another agent's template.
+func TestPlanTemplateMustNameOneBundledTemplate(t *testing.T) {
+	for _, tmpl := range []string{
+		".",
+		"..",
+		"../default",
+		"../../claude/templates/default",
+		"default/initial",
+		"default/",
+		"/default",
+	} {
+		t.Run(tmpl, func(t *testing.T) {
+			dataHome, folder := stateEnv(t)
+			profile := filepath.Join(t.TempDir(), "p.json")
+			writeFile(t, profile, `{"template": "`+tmpl+`"}`)
+
+			_, err := planWith(t, claudeTemplates(), planner.RunRequest{Folder: folder, ProfilePath: profile})
+			if err == nil || !strings.Contains(err.Error(), strconv.Quote(tmpl)) {
+				t.Fatalf("Plan err = %v, want it to name template %q", err, tmpl)
+			}
+			if _, err := os.Stat(filepath.Join(dataHome, "isolate")); !errors.Is(err, iofs.ErrNotExist) {
+				t.Errorf("store root exists (err %v), want nothing created", err)
+			}
+		})
 	}
 }
 
