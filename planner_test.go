@@ -44,19 +44,19 @@ func TestBuildRequestScalarDefaultsAndSet(t *testing.T) {
 	if req.Folder != "." || req.Agent != "pi" || req.Memory != "4g" {
 		t.Fatalf("req = %+v, want the flag defaults (agent pi, memory 4g)", req)
 	}
-	if req.Set.Agent || req.Set.Memory || req.Set.Network || req.Set.SecretsFiles {
+	if req.Set.Model || req.Set.Network {
 		t.Fatalf("Set = %+v, want all false when nothing was given on the command line", req.Set)
 	}
 
-	req, err = buildRequestFromArgs(t, []string{"--memory=2g", "."})
+	req, err = buildRequestFromArgs(t, []string{"--model=m", "."})
 	if err != nil {
 		t.Fatalf("buildRequest: %v", err)
 	}
-	if req.Memory != "2g" || !req.Set.Memory {
-		t.Fatalf("memory, Set.Memory = %q, %v, want 2g, true", req.Memory, req.Set.Memory)
+	if req.Model != "m" || !req.Set.Model {
+		t.Fatalf("model, Set.Model = %q, %v, want m, true", req.Model, req.Set.Model)
 	}
-	if req.Set.Agent {
-		t.Fatal("Set.Agent = true; --agent was not given")
+	if req.Set.Network {
+		t.Fatal("Set.Network = true; --network was not given")
 	}
 }
 
@@ -67,9 +67,6 @@ func TestBuildRequestSecretsFileArray(t *testing.T) {
 	}
 	if want := []string{"a.env", "b.env"}; !slices.Equal(req.SecretsFiles, want) {
 		t.Fatalf("SecretsFiles = %v, want %v", req.SecretsFiles, want)
-	}
-	if !req.Set.SecretsFiles {
-		t.Fatal("Set.SecretsFiles = false, want true (a repeatable flag counts as set once)")
 	}
 }
 
@@ -90,7 +87,7 @@ func TestBuildRequestAgentArgsSplit(t *testing.T) {
 // later issues happen to read first.
 func TestBuildRequestRoundTripsEveryField(t *testing.T) {
 	args := []string{
-		"--profile", "assets/profiles/strict.json",
+		"--profile", "ablated",
 		"--agent", "claude",
 		"--model", "ollama/qwen3-coder:30b",
 		"--network", network.Open.String(),
@@ -108,7 +105,7 @@ func TestBuildRequestRoundTripsEveryField(t *testing.T) {
 		t.Fatalf("buildRequest: %v", err)
 	}
 	want := planner.RunRequest{
-		ProfilePath:  "assets/profiles/strict.json",
+		Profile:      "ablated",
 		Folder:       ".",
 		Agent:        "claude",
 		Model:        "ollama/qwen3-coder:30b",
@@ -120,11 +117,7 @@ func TestBuildRequestRoundTripsEveryField(t *testing.T) {
 		SecretsFiles: []string{"a.env"},
 		Memory:       "2g",
 		AgentArgs:    []string{"--dangerously-skip-permissions"},
-		Set: planner.RunRequestSet{
-			ProfilePath: true, Agent: true, Model: true, Network: true,
-			Config: true, ConfigFile: true, Sessions: true, FirewallLog: true,
-			SecretsFiles: true, Memory: true,
-		},
+		Set:          planner.RunRequestSet{Model: true, Network: true},
 	}
 	// TTY is injected from the test runner's own stdin, so it is the one
 	// field the assertion cannot pin down; normalize it before comparing.

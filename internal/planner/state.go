@@ -15,20 +15,23 @@ import (
 
 	"github.com/dklassen/isolate/internal/agent"
 	"github.com/dklassen/isolate/internal/container"
+	"github.com/dklassen/isolate/internal/network"
+	"github.com/dklassen/isolate/internal/realpath"
 )
 
 var (
-	errUnknownTemplate = errors.New("is not a bundled template")
-	errNoInstructions  = errors.New("has no instructions file")
+	errUnknownProfile = errors.New("is not a profile of agent")
+	errNoInstructions = errors.New("has no instructions file")
 )
 
-// defaultTemplate is the bundled template a run uses when it names none.
-const defaultTemplate = "default"
+// defaultProfile is the profile a run uses when it names none.
+const defaultProfile = "default"
 
-// Layout of the bundled templates FS handed to New.
+// Layout of the assets FS handed to New.
 const (
-	// templatesDirFmt holds an agent's templates, one dir per template.
-	templatesDirFmt = "agents/%s/templates"
+	// profilesDirFmt holds the files of an agent's profiles, one dir per
+	// profile.
+	profilesDirFmt = "agents/%s/profiles"
 	// initialTree is written into a store once, when it is created.
 	initialTree = "initial"
 	// managedTree is written over a store on every run.
@@ -37,9 +40,6 @@ const (
 	sharedSkills = "shared/skills"
 	// sharedInstructions is isolate's instructions file, one for every agent.
 	sharedInstructions = "shared/AGENTS.md"
-	// instructionsMarker in a template dir opts its stores into
-	// sharedInstructions, written to the agent's InstructionsFile.
-	instructionsMarker = "shared-instructions"
 )
 
 // folderPathFile names the file in a folder's store dir that records the
@@ -65,8 +65,8 @@ const (
 // dir (an explicit --config, or else the folder's store), then what nests
 // inside it (--config-file, --sessions, the per-folder projects dir). It
 // returns the store dir, or "" when the config dir is not one.
-func (p Planner) configMounts(ag *agent.Agent, req RunRequest, absTarget string) (string, []container.Mount, error) {
-	tmpl, bundled, err := p.resolveTemplate(ag, req.Template)
+func (p Planner) configMounts(ag *agent.Harness, prof profile, req RunRequest, absTarget realpath.Path) (string, []container.Mount, error) {
+	hasFiles, err := p.hasFiles(ag, prof)
 	if err != nil {
 		return "", nil, err
 	}
@@ -86,81 +86,85 @@ func (p Planner) configMounts(ag *agent.Agent, req RunRequest, absTarget string)
 	// only when no explicit config took the config dir: that one is the
 	// user's, mounted as-is and never touched.
 	var stateDir string
-	if configDir == nil && bundled {
-		if stateDir, err = p.agentState(ag, tmpl, absTarget); err != nil {
+	if configDir == nil && hasFiles {
+		if stateDir, err = p.agentState(ag, prof, absTarget); err != nil {
 			return "", nil, err
 		}
 		configDir = []container.Mount{{Host: stateDir, Target: ag.ConfigDir}}
 	}
-	projects, err := projectsMount(ag, tmpl, absTarget, stateDir)
+	projects, err := projectsMount(ag, prof.name, absTarget, stateDir)
 	if err != nil {
 		return "", nil, err
 	}
 	return stateDir, slices.Concat(configDir, nested, projects), nil
 }
 
-// resolveTemplate returns the template a run of ag uses, and whether it is
-// bundled. "" means defaultTemplate. An agent with no bundled templates at all
-// always uses defaultTemplate: a profile's template names its own
-// agent's flow, and --agent can override that agent. For an agent that has
-// templates, a name it lacks is an error, even when an explicit config means the
-// store won't be used, so a typo never passes silently.
-func (p Planner) resolveTemplate(ag *agent.Agent, tmpl string) (name string, bundled bool, err error) {
-	if tmpl == "" {
-		tmpl = defaultTemplate
-	}
-	names, err := p.templateNames(ag)
-	if err != nil || len(names) == 0 {
-		return defaultTemplate, false, err
-	}
-	// An exact match against the template dirs, never a path lookup: the
-	// name becomes a store path, and ".", ".." or "a/b" would point it at a
-	// parent of other stores or another agent's template.
-	bundled = slices.Contains(names, tmpl)
-	if !bundled && tmpl != defaultTemplate {
-		return "", false, fmt.Errorf("--profile: template %q %w for agent %q", tmpl, errUnknownTemplate, ag.Name)
-	}
-	return tmpl, bundled, nil
+// profile is the agent profile a run uses: its name, which keys its store,
+// and its settings.
+type profile struct {
+	name string
+	agent.Profile
 }
 
-// templateNames lists ag's bundled templates: the dirs directly under its
-// templates dir. None (nil) when it has no templates dir.
-func (p Planner) templateNames(ag *agent.Agent) ([]string, error) {
-	if p.templates == nil {
-		return nil, nil
+// resolveProfile returns ag's profile called name; "" means defaultProfile.
+// The name is looked up exactly, never as a path: it becomes a store path, and
+// ".", ".." or "a/b" would point it at a parent of other stores or at another
+// agent's profile. An unknown name is an error even when an explicit config
+// means the store won't be used, so a typo never passes silently.
+func resolveProfile(ag *agent.Harness, name string) (profile, error) {
+	if name == "" {
+		name = defaultProfile
 	}
-	entries, err := iofs.ReadDir(p.templates, fmt.Sprintf(templatesDirFmt, ag.Name))
+	settings, ok := ag.Profiles[name]
+	if !ok {
+		return profile{}, fmt.Errorf("--profile: %q %w %q", name, errUnknownProfile, ag.Name)
+	}
+	return profile{name: name, Profile: settings}, nil
+}
+
+// apply fills req's model and network from the profile where the command
+// line left them unset.
+func (prof profile) apply(req *RunRequest) {
+	if !req.Set.Model && prof.Model() != "" {
+		req.Model = prof.Model()
+	}
+	if !req.Set.Network && prof.Network() != (network.Mode{}) {
+		req.Network = prof.Network().String()
+	}
+}
+
+// hasFiles reports whether the assets hold files for ag's profile: only then
+// is a store built from them.
+func (p Planner) hasFiles(ag *agent.Harness, prof profile) (bool, error) {
+	if p.assets == nil {
+		return false, nil
+	}
+	_, err := iofs.Stat(p.assets, path.Join(fmt.Sprintf(profilesDirFmt, ag.Name), prof.name))
 	if errors.Is(err, iofs.ErrNotExist) {
-		return nil, nil
+		return false, nil
 	}
 	if err != nil {
-		return nil, fmt.Errorf("agent state: %w", err)
+		return false, fmt.Errorf("agent state: %w", err)
 	}
-	var names []string
-	for _, e := range entries {
-		if e.IsDir() {
-			names = append(names, e.Name())
-		}
-	}
-	return names, nil
+	return true, nil
 }
 
 // agentState returns absTarget's central config store for ag under the
-// bundled template, creating it with the initial files on first use and syncing
+// profile, creating it with the initial files on first use and syncing
 // the isolate-owned files into it on every run.
-func (p Planner) agentState(ag *agent.Agent, tmpl, absTarget string) (string, error) {
-	tmplDir := path.Join(fmt.Sprintf(templatesDirFmt, ag.Name), tmpl)
-	dir, err := storeDir(absTarget, ag.Name, tmpl)
+func (p Planner) agentState(ag *agent.Harness, prof profile, absTarget realpath.Path) (string, error) {
+	profDir := path.Join(fmt.Sprintf(profilesDirFmt, ag.Name), prof.name)
+	dir, err := storeDir(absTarget, ag.Name, prof.name)
 	if err != nil {
 		return "", err
 	}
-	if err := writeInitial(p.templates, path.Join(tmplDir, initialTree), dir); err != nil {
+	if err := writeInitial(p.assets, path.Join(profDir, initialTree), dir); err != nil {
 		return "", fmt.Errorf("agent state: initial files into %s: %w", dir, err)
 	}
 	if err := recordFolder(absTarget); err != nil {
 		return "", err
 	}
-	if err := syncManaged(p.templates, tmplDir, ag, dir); err != nil {
+	if err := syncManaged(p.assets, profDir, prof.SharedInstructions(), ag, dir); err != nil {
 		return "", fmt.Errorf("agent state: managed files into %s: %w", dir, err)
 	}
 	return dir, nil
@@ -172,7 +176,7 @@ func (p Planner) agentState(ag *agent.Agent, tmpl, absTarget string) (string, er
 // too, which is otherwise one dir shared by every folder; the mount only
 // covers that subdir and writes nothing into the config itself. A run whose
 // config dir is already the folder's store needs no extra mount.
-func projectsMount(ag *agent.Agent, tmpl, absTarget, stateDir string) ([]container.Mount, error) {
+func projectsMount(ag *agent.Harness, profileName string, absTarget realpath.Path, stateDir string) ([]container.Mount, error) {
 	if ag.ProjectsDir == "" || stateDir != "" {
 		return nil, nil
 	}
@@ -180,12 +184,12 @@ func projectsMount(ag *agent.Agent, tmpl, absTarget, stateDir string) ([]contain
 	if err != nil {
 		return nil, fmt.Errorf("agent state: %w", err)
 	}
-	store, err := storeDir(absTarget, ag.Name, tmpl)
+	store, err := storeDir(absTarget, ag.Name, profileName)
 	if err != nil {
 		return nil, err
 	}
 	dir := filepath.Join(store, rel)
-	if err := os.MkdirAll(dir, 0o700); err != nil {
+	if err := makeStoreDir(dir); err != nil {
 		return nil, fmt.Errorf("agent state: %w", err)
 	}
 	if err := recordFolder(absTarget); err != nil {
@@ -194,13 +198,40 @@ func projectsMount(ag *agent.Agent, tmpl, absTarget, stateDir string) ([]contain
 	return []container.Mount{{Host: dir, Target: ag.ProjectsDir}}, nil
 }
 
-// storeDir is the store for absTarget, agent and tmpl; it is not created.
-func storeDir(absTarget, agentName, tmpl string) (string, error) {
+// makeStoreDir makes dir, under the store root, a real dir. It goes through
+// an os.Root on the store root, never a host path: an earlier run mounted
+// the store, so its agent may have left a link anywhere inside it, and a
+// link in dir's path is replaced, not followed.
+func makeStoreDir(dir string) error {
+	rootDir, err := stateRoot()
+	if err != nil {
+		return err
+	}
+	name, err := filepath.Rel(rootDir, dir)
+	if err != nil {
+		return fmt.Errorf("%w", err)
+	}
+	if err := os.MkdirAll(rootDir, 0o700); err != nil {
+		return fmt.Errorf("%w", err)
+	}
+	root, err := os.OpenRoot(rootDir)
+	if err != nil {
+		return fmt.Errorf("%w", err)
+	}
+	defer root.Close()
+	if err := ensureAncestors(root, name); err != nil {
+		return err
+	}
+	return ensureDir(root, name)
+}
+
+// storeDir is the store for absTarget, agent and profile; it is not created.
+func storeDir(absTarget realpath.Path, agentName, profileName string) (string, error) {
 	root, err := stateRoot()
 	if err != nil {
 		return "", err
 	}
-	dir := filepath.Join(root, folderKey(absTarget), agentName, tmpl)
+	dir := filepath.Join(root, folderKey(absTarget), agentName, profileName)
 	if err := checkMountHostPath(dir); err != nil {
 		return "", fmt.Errorf("agent state: %w", err)
 	}
@@ -208,7 +239,7 @@ func storeDir(absTarget, agentName, tmpl string) (string, error) {
 }
 
 // recordFolder writes absTarget's path beside its stores, outside any mount.
-func recordFolder(absTarget string) error {
+func recordFolder(absTarget realpath.Path) error {
 	root, err := stateRoot()
 	if err != nil {
 		return err
@@ -217,7 +248,7 @@ func recordFolder(absTarget string) error {
 	if err := os.MkdirAll(project, 0o700); err != nil {
 		return fmt.Errorf("agent state: %w", err)
 	}
-	if err := os.WriteFile(filepath.Join(project, folderPathFile), []byte(absTarget+"\n"), 0o600); err != nil {
+	if err := os.WriteFile(filepath.Join(project, folderPathFile), []byte(absTarget.String()+"\n"), 0o600); err != nil {
 		return fmt.Errorf("agent state: %w", err)
 	}
 	return nil
@@ -225,22 +256,33 @@ func recordFolder(absTarget string) error {
 
 // stateRoot is where folders' stores live, beside isolate's firewall logs.
 func stateRoot() (string, error) {
+	data, err := dataDir()
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(data, "projects"), nil
+}
+
+// dataDir is isolate's own data dir: every folder's store and the firewall
+// logs. No run may mount it.
+func dataDir() (string, error) {
+	// The XDG spec: a relative value is invalid and must be ignored.
 	data := os.Getenv("XDG_DATA_HOME")
-	if data == "" {
+	if !filepath.IsAbs(data) {
 		home, err := os.UserHomeDir()
 		if err != nil {
 			return "", fmt.Errorf("agent state: %w", err)
 		}
 		data = filepath.Join(home, ".local", "share")
 	}
-	return filepath.Join(data, "isolate", "projects"), nil
+	return filepath.Join(data, "isolate"), nil
 }
 
 // folderKey names a folder's store: its basename, for browsing, plus a
 // digest of its resolved path, for uniqueness.
-func folderKey(absTarget string) string {
-	sum := sha256.Sum256([]byte(absTarget))
-	return filepath.Base(absTarget) + "-" + hex.EncodeToString(sum[:8])
+func folderKey(absTarget realpath.Path) string {
+	sum := sha256.Sum256([]byte(absTarget.String()))
+	return filepath.Base(absTarget.String()) + "-" + hex.EncodeToString(sum[:8])
 }
 
 // writeInitial writes the src tree into dir, once. Completion is recorded in a
@@ -249,7 +291,7 @@ func folderKey(absTarget string) string {
 // projects mount creates it). Until the marker is written, every run copies
 // whatever initial files are still missing, keeping files already there, so an
 // interrupted write is finished by the next run rather than skipped.
-func writeInitial(templates iofs.FS, src, dir string) error {
+func writeInitial(assets iofs.FS, src, dir string) error {
 	marker := filepath.Join(filepath.Dir(dir), "."+filepath.Base(dir)+initialDoneSuffix)
 	if _, err := os.Stat(marker); err == nil {
 		return nil
@@ -259,7 +301,7 @@ func writeInitial(templates iofs.FS, src, dir string) error {
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return fmt.Errorf("%w", err)
 	}
-	if err := copyInto(templates, src, dir, ".", keepExisting); err != nil {
+	if err := copyInto(assets, src, dir, ".", keepExisting); err != nil {
 		return err
 	}
 	if err := os.WriteFile(marker, nil, 0o600); err != nil {
@@ -268,17 +310,19 @@ func writeInitial(templates iofs.FS, src, dir string) error {
 	return nil
 }
 
-// syncManaged writes tmplDir's managed tree over dir, then the shared
-// instructions if the template opts in, and brings each shared skill under
+// syncManaged writes profDir's managed tree over dir, then the shared
+// instructions if the profile has them on, and brings each shared skill under
 // ag's skills dir up to date, leaving skills the agent created itself alone.
 // Another run of the same folder may be reading the store meanwhile, so
 // files are replaced one by one, atomically, and never removed first.
-func syncManaged(templates iofs.FS, tmplDir string, ag *agent.Agent, dir string) error {
-	if err := copyInto(templates, path.Join(tmplDir, managedTree), dir, ".", overwrite); err != nil {
+func syncManaged(assets iofs.FS, profDir string, instructions bool, ag *agent.Harness, dir string) error {
+	if err := copyInto(assets, path.Join(profDir, managedTree), dir, ".", overwrite); err != nil {
 		return err
 	}
-	if err := syncInstructions(templates, tmplDir, ag, dir); err != nil {
-		return err
+	if instructions {
+		if err := syncInstructions(assets, ag, dir); err != nil {
+			return err
+		}
 	}
 	if ag.SkillsDir == "" {
 		return nil
@@ -287,7 +331,7 @@ func syncManaged(templates iofs.FS, tmplDir string, ag *agent.Agent, dir string)
 	if err != nil {
 		return fmt.Errorf("%w", err)
 	}
-	skills, err := iofs.ReadDir(templates, sharedSkills)
+	skills, err := iofs.ReadDir(assets, sharedSkills)
 	if errors.Is(err, iofs.ErrNotExist) {
 		return nil
 	}
@@ -300,10 +344,10 @@ func syncManaged(templates iofs.FS, tmplDir string, ag *agent.Agent, dir string)
 		}
 		skillSrc := path.Join(sharedSkills, skill.Name())
 		dst := filepath.Join(skillsDir, skill.Name())
-		if err := copyInto(templates, skillSrc, dir, dst, overwrite); err != nil {
+		if err := copyInto(assets, skillSrc, dir, dst, overwrite); err != nil {
 			return err
 		}
-		if err := prune(templates, skillSrc, dir, dst); err != nil {
+		if err := prune(assets, skillSrc, dir, dst); err != nil {
 			return err
 		}
 	}
@@ -468,21 +512,16 @@ func prune(fsys iofs.FS, src, rootDir, dst string) error {
 	return nil
 }
 
-// syncInstructions writes sharedInstructions to ag's InstructionsFile in dir
-// when tmplDir carries instructionsMarker, over whatever is there: the file
-// tells the agent it is rewritten every run and to keep notes in memory/.
-func syncInstructions(templates iofs.FS, tmplDir string, ag *agent.Agent, dir string) error {
-	if _, err := iofs.Stat(templates, path.Join(tmplDir, instructionsMarker)); errors.Is(err, iofs.ErrNotExist) {
-		return nil
-	} else if err != nil {
-		return fmt.Errorf("%w", err)
-	}
+// syncInstructions writes sharedInstructions to ag's InstructionsFile in dir,
+// over whatever is there: the file tells the agent it is rewritten every run
+// and to keep notes in memory/.
+func syncInstructions(assets iofs.FS, ag *agent.Harness, dir string) error {
 	if ag.InstructionsFile == "" {
-		return fmt.Errorf("%s asks for shared instructions, but agent %q %w", tmplDir, ag.Name, errNoInstructions)
+		return fmt.Errorf("SharedInstructions is on, but agent %q %w", ag.Name, errNoInstructions)
 	}
 	name, err := filepath.Rel(ag.ConfigDir, ag.InstructionsFile)
 	if err != nil {
 		return fmt.Errorf("%w", err)
 	}
-	return copyInto(templates, sharedInstructions, dir, name, overwrite)
+	return copyInto(assets, sharedInstructions, dir, name, overwrite)
 }
