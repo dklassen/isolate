@@ -181,14 +181,14 @@ func TestRunPipelineCanceledContextSurfacesCancellation(t *testing.T) {
 	}
 }
 
-// The shipped binary's own embedded templates create a working pi store, and
+// The shipped binary's own embedded profiles create a working pi store, and
 // the banner says where it is.
-func TestRunPipelineCreatesStoreFromBundledTemplates(t *testing.T) {
+func TestRunPipelineCreatesStoreFromBundledProfiles(t *testing.T) {
 	dataHome := t.TempDir()
 	t.Setenv("XDG_DATA_HOME", dataHome)
 	pipelinePlanner(t) // only for the fake container CLI on PATH
 	var out bytes.Buffer
-	_, err := runPipeline(context.Background(), planner.New(bundledTemplates()), planner.RunRequest{
+	_, err := runPipeline(context.Background(), planner.New(bundledAssets()), planner.RunRequest{
 		Folder:  t.TempDir(),
 		Agent:   "pi",
 		Network: "ollama",
@@ -216,11 +216,11 @@ func TestRunPipelineAblatedProfileStore(t *testing.T) {
 	dataHome := t.TempDir()
 	t.Setenv("XDG_DATA_HOME", dataHome)
 	pipelinePlanner(t) // only for the fake container CLI on PATH
-	_, err := runPipeline(context.Background(), planner.New(bundledTemplates()), planner.RunRequest{
-		ProfilePath: "assets/profiles/ablated.json",
-		Folder:      t.TempDir(),
-		Agent:       "pi",
-		Network:     "ollama",
+	_, err := runPipeline(context.Background(), planner.New(bundledAssets()), planner.RunRequest{
+		Profile: "ablated",
+		Folder:  t.TempDir(),
+		Agent:   "pi",
+		Network: "ollama",
 	}, func(string) container.Runtime { return &recordingRuntime{} }, io.Discard)
 	if err != nil {
 		t.Fatalf("runPipeline: %v", err)

@@ -11,12 +11,12 @@ import (
 
 var errUnknownAgent = errors.New("unknown agent")
 
-// Agent describes a coding agent that can run inside the container: its
+// Harness describes how isolate runs a coding agent inside the container: its
 // exec name (also the dispatch key entrypoint.sh uses to choose a binary)
 // and the container-side paths its config mount flags target. A zero value
 // for ConfigFile or SessionsDir means the agent has no such mount point,
 // and the planner rejects the corresponding flag for that agent.
-type Agent struct {
+type Harness struct {
 	// Name is the agent's exec name, also the dispatch key entrypoint.sh
 	// uses to choose a binary.
 	Name string
@@ -38,23 +38,47 @@ type Agent struct {
 	// /workspace, so without a per-folder mount every folder shares it.
 	ProjectsDir string
 	// InstructionsFile is the container-side path, inside ConfigDir, where the
-	// agent reads user-level instructions; a template marked with
-	// shared-instructions gets assets/shared/AGENTS.md written there. "" if
-	// the agent has none.
+	// agent reads user-level instructions; a profile with SharedInstructions
+	// gets assets/shared/AGENTS.md written there. "" if the agent has none.
 	InstructionsFile string
+	// Profiles are the ways to run the agent, by name (--profile; "default"
+	// when none is named). Each profile has its own store per folder, built
+	// from the files in assets/agents/<Name>/profiles/<name>/.
+	Profiles map[string]Profile
+}
+
+// Profile is one way to run an agent: its run settings, here, and the files
+// its stores are built from, in assets/. Command-line flags override the
+// run settings.
+type Profile struct {
+	// Model is passed to the agent as --model unless --model is given; ""
+	// leaves the agent's own default.
+	Model string
+	// Network is the network mode unless --network is given; "" leaves the
+	// flag default.
+	Network string
+	// SharedInstructions writes assets/shared/AGENTS.md to the agent's
+	// InstructionsFile on every run.
+	SharedInstructions bool
 }
 
 // agentHome is the home of the unprivileged user entrypoint.sh runs agents as;
 // keep in sync with assets/Containerfile.
 const agentHome = "/home/agent"
 
-var agents = map[string]*Agent{
+var harnesses = map[string]*Harness{
 	"pi": {
 		Name:             "pi",
 		ConfigDir:        agentHome + "/.pi",
 		SessionsDir:      agentHome + "/.pi/agent/sessions",
 		SkillsDir:        agentHome + "/.pi/agent/skills",
 		InstructionsFile: agentHome + "/.pi/agent/AGENTS.md",
+		Profiles: map[string]Profile{
+			"default": {SharedInstructions: true},
+			// A local ablated model: offline but for the host's Ollama,
+			// and it never sees isolate's instructions.
+			"ablated": {Model: "ollama/qwen3-coder:30b", Network: "ollama", SharedInstructions: false},
+		},
 	},
 	"claude": {
 		Name:      "claude",
@@ -68,18 +92,21 @@ var agents = map[string]*Agent{
 		// claude reads ~/.claude/CLAUDE.md, never ~/.claude/AGENTS.md: its
 		// AGENTS.md fallback looks only in the project's own dirs.
 		InstructionsFile: agentHome + "/.claude/CLAUDE.md",
+		Profiles: map[string]Profile{
+			"default": {SharedInstructions: true},
+		},
 	},
 }
 
 // Lookup returns the agent registered under name. An unknown name is an
 // error listing the registered agents.
-func Lookup(name string) (*Agent, error) {
-	agent, ok := agents[name]
+func Lookup(name string) (*Harness, error) {
+	agent, ok := harnesses[name]
 	if !ok {
 		// Derive the known list from the registry so adding an agent can't
 		// leave a stale hint behind.
-		names := make([]string, 0, len(agents))
-		for n := range agents {
+		names := make([]string, 0, len(harnesses))
+		for n := range harnesses {
 			names = append(names, n)
 		}
 		sort.Strings(names)

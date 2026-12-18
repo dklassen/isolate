@@ -54,7 +54,7 @@ const (
 func newRunFlags(fs *pflag.FlagSet) *runFlags {
 	rf := &runFlags{
 		fs:           fs,
-		profile:      fs.String(flagProfile, "", "Path to a JSON profile that fills in the other flags (agent, model, network, config, ...); flags given on the command line override it"),
+		profile:      fs.String(flagProfile, "", "Agent profile to run: its model, network and the files its per-folder store is built from (internal/agent; empty means \"default\"); --model and --network override it"),
 		agent:        fs.String(flagAgent, "pi", "Which agent to run inside the container (pi, claude)"),
 		model:        fs.String(flagModel, "", "Model passed to the agent as --model (e.g. ollama/qwen3-coder:30b for pi); empty uses the agent's configured default"),
 		network:      fs.String(flagNetwork, network.Ollama.String(), "Network access: ollama (only the host's Ollama port), host (host only, no internet), or open (internet and host)"),
@@ -63,47 +63,28 @@ func newRunFlags(fs *pflag.FlagSet) *runFlags {
 		sessions:     fs.String(flagSessions, "", "Path to a host directory to live-mount as the agent's session history directory, persisting sessions across runs (only supported by agents with a separate sessions directory, e.g. pi)"),
 		firewallLog:  fs.String(flagFirewallLog, "", "Path to an existing host directory; each run creates its own <time>-<agent>-<suffix> subdirectory there, mounted at "+network.FirewallLogDir+", where packets dropped by the firewall are logged as JSON lines (firewall.json); only --network ollama has a firewall, so in other modes it stays empty"),
 		memory:       fs.String(flagMemory, "4g", "Memory limit passed to 'container run --memory' (e.g. 4g); set empty to run without a limit"),
-		secretsFiles: fs.StringArray(flagSecretsFile, nil, "Path to a host file of key=value secrets (e.g. GH_TOKEN) passed through to the container via 'container run --env-file'. Deliberately not called --env-file: this is for gitignored credential files like assets/env/secrets.env, not a project's ordinary .env. Repeatable. Never baked into the image or written anywhere by isolate itself."),
+		secretsFiles: fs.StringArray(flagSecretsFile, nil, "Path to a host file of key=value secrets (e.g. GH_TOKEN) passed through to the container via 'container run --env-file'. Deliberately not called --env-file: this is for credential files kept outside every folder you run, like ~/.config/isolate/secrets.env, not a project's ordinary .env. Repeatable. Never baked into the image or written anywhere by isolate itself."),
 	}
 	return rf
 }
 
 // buildRequest converts the runFlags pointer bundle into a planner.RunRequest:
 // it dereferences the pointers as-is (the profile has not been applied
-// yet, so these are the command-line values), captures which flags were
-// set explicitly via fs.Visit, and injects TTY from stdinIsTTY.
-//
-// --secrets-file is an array flag: Visit reports it as set once, and the
-// whole CLI array replaces profile values later, so Set.SecretsFiles is
-// the only distinction that matters.
+// yet, so these are the command-line values), records via fs.Visit which
+// flags a profile could also set were given explicitly, and injects TTY
+// from stdinIsTTY.
 func buildRequest(rf *runFlags, folder string, agentArgs []string) (planner.RunRequest, error) { //nolint:unparam // the error is always nil today; the RFC-1 interface reserves it for request validation a later RFC may add
 	var set planner.RunRequestSet
 	rf.fs.Visit(func(f *pflag.Flag) {
 		switch f.Name {
-		case flagProfile:
-			set.ProfilePath = true
-		case flagAgent:
-			set.Agent = true
 		case flagModel:
 			set.Model = true
 		case flagNetwork:
 			set.Network = true
-		case flagConfig:
-			set.Config = true
-		case flagConfigFile:
-			set.ConfigFile = true
-		case flagSessions:
-			set.Sessions = true
-		case flagFirewallLog:
-			set.FirewallLog = true
-		case flagSecretsFile:
-			set.SecretsFiles = true
-		case flagMemory:
-			set.Memory = true
 		}
 	})
 	return planner.RunRequest{
-		ProfilePath:  *rf.profile,
+		Profile:      *rf.profile,
 		Folder:       folder,
 		Agent:        *rf.agent,
 		Model:        *rf.model,
@@ -202,7 +183,7 @@ func runCmd(rf *runFlags, folder string, agentArgs []string) {
 	// context.Background: signals stay at their default disposition until
 	// the signal-handling RFC decides shutdown policy (the daemon already
 	// tears the container down when this process or the container CLI dies).
-	exitCode, err := runPipeline(context.Background(), planner.New(bundledTemplates()), req, container.NewAppleRuntime, os.Stdout)
+	exitCode, err := runPipeline(context.Background(), planner.New(bundledAssets()), req, container.NewAppleRuntime, os.Stdout)
 	must(err)
 	if exitCode != 0 {
 		os.Exit(exitCode)

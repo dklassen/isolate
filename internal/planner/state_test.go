@@ -20,15 +20,15 @@ import (
 
 var errUnreadable = errors.New("unreadable")
 
-// stateTemplates is a minimal bundled-templates tree: pi's default template and
+// stateAssets is a minimal bundled-profiles tree: pi's default profile and
 // one shared skill.
-func stateTemplates() fstest.MapFS {
+func stateAssets() fstest.MapFS {
 	return fstest.MapFS{
-		"agents/pi/templates/default/initial/agent/notes.md":         {Data: []byte("# memory\n")},
-		"agents/pi/templates/default/initial/agent/settings.json":    {Data: []byte("{}")},
-		"agents/pi/templates/default/managed/agent/APPEND_SYSTEM.md": {Data: []byte("shipped\n")},
-		"agents/pi/templates/default/managed/agent/models.json":      {Data: []byte("{}")},
-		"shared/skills/grill-me/SKILL.md":                            {Data: []byte("grill\n")},
+		"agents/pi/profiles/default/initial/agent/notes.md":         {Data: []byte("# memory\n")},
+		"agents/pi/profiles/default/initial/agent/settings.json":    {Data: []byte("{}")},
+		"agents/pi/profiles/default/managed/agent/APPEND_SYSTEM.md": {Data: []byte("shipped\n")},
+		"agents/pi/profiles/default/managed/agent/models.json":      {Data: []byte("{}")},
+		"shared/skills/grill-me/SKILL.md":                           {Data: []byte("grill\n")},
 	}
 }
 
@@ -58,7 +58,7 @@ func stateEnv(t *testing.T) (dataHome, folder string) {
 	return dataHome, folder
 }
 
-func planWith(t *testing.T, templates iofs.FS, req planner.RunRequest) (planner.Planned, error) {
+func planWith(t *testing.T, profiles iofs.FS, req planner.RunRequest) (planner.Planned, error) {
 	t.Helper()
 	okLookPath := func(string) (string, error) { return "/usr/bin/container", nil }
 	if req.Agent == "" {
@@ -67,12 +67,12 @@ func planWith(t *testing.T, templates iofs.FS, req planner.RunRequest) (planner.
 	if req.Network == "" {
 		req.Network = "ollama"
 	}
-	return planner.NewForTest(okLookPath, nil, templates).Plan(req) //nolint:wrapcheck // test helper
+	return planner.NewForTest(okLookPath, nil, profiles).Plan(req) //nolint:wrapcheck // test helper
 }
 
-func mustPlan(t *testing.T, templates iofs.FS, req planner.RunRequest) planner.Planned {
+func mustPlan(t *testing.T, profiles iofs.FS, req planner.RunRequest) planner.Planned {
 	t.Helper()
-	pl, err := planWith(t, templates, req)
+	pl, err := planWith(t, profiles, req)
 	if err != nil {
 		t.Fatalf("Plan: %v", err)
 	}
@@ -105,7 +105,7 @@ func TestPlanCreatesCentralStore(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	pl := mustPlan(t, stateTemplates(), planner.RunRequest{Folder: folder})
+	pl := mustPlan(t, stateAssets(), planner.RunRequest{Folder: folder})
 
 	resolved, err := filepath.EvalSymlinks(folder)
 	if err != nil {
@@ -140,7 +140,7 @@ func TestPlanCreatesCentralStore(t *testing.T) {
 
 func TestPlanKeepsInitialFilesAndRestoresManagedOnes(t *testing.T) {
 	_, folder := stateEnv(t)
-	first := mustPlan(t, stateTemplates(), planner.RunRequest{Folder: folder})
+	first := mustPlan(t, stateAssets(), planner.RunRequest{Folder: folder})
 	store := first.StateDir
 
 	writeFile(t, filepath.Join(store, filepath.FromSlash("agent/notes.md")), "learned\n")
@@ -148,7 +148,7 @@ func TestPlanKeepsInitialFilesAndRestoresManagedOnes(t *testing.T) {
 	writeFile(t, filepath.Join(store, filepath.FromSlash("agent/skills/grill-me/stale.md")), "stale\n")
 	writeFile(t, filepath.Join(store, filepath.FromSlash("agent/skills/mine/SKILL.md")), "mine\n")
 
-	second := mustPlan(t, stateTemplates(), planner.RunRequest{Folder: folder})
+	second := mustPlan(t, stateAssets(), planner.RunRequest{Folder: folder})
 
 	if second.StateDir != store {
 		t.Fatalf("StateDir = %s on rerun, want %s", second.StateDir, store)
@@ -173,8 +173,8 @@ func TestPlanStoreKeyFollowsSymlinks(t *testing.T) {
 	if err := os.Symlink(folder, link); err != nil {
 		t.Fatal(err)
 	}
-	direct := mustPlan(t, stateTemplates(), planner.RunRequest{Folder: folder})
-	viaLink := mustPlan(t, stateTemplates(), planner.RunRequest{Folder: link})
+	direct := mustPlan(t, stateAssets(), planner.RunRequest{Folder: folder})
+	viaLink := mustPlan(t, stateAssets(), planner.RunRequest{Folder: link})
 	if direct.StateDir != viaLink.StateDir {
 		t.Fatalf("StateDir via symlink = %s, want %s", viaLink.StateDir, direct.StateDir)
 	}
@@ -184,7 +184,7 @@ func TestPlanExplicitConfigBypassesStore(t *testing.T) {
 	dataHome, folder := stateEnv(t)
 	config := t.TempDir()
 
-	pl := mustPlan(t, stateTemplates(), planner.RunRequest{Folder: folder, Config: config})
+	pl := mustPlan(t, stateAssets(), planner.RunRequest{Folder: folder, Config: config})
 	if pl.StateDir != "" {
 		t.Errorf("StateDir = %s, want none with an explicit config", pl.StateDir)
 	}
@@ -192,31 +192,33 @@ func TestPlanExplicitConfigBypassesStore(t *testing.T) {
 		t.Errorf("explicit config holds %v (err %v), want nothing written into it", entries, err)
 	}
 
-	_, err := planWith(t, stateTemplates(), planner.RunRequest{Folder: folder, Config: filepath.Join(config, "typo")})
+	_, err := planWith(t, stateAssets(), planner.RunRequest{Folder: folder, Config: filepath.Join(config, "typo")})
 	if err == nil {
 		t.Error("Plan with a missing explicit config succeeded, want the typo guard")
 	}
-	if _, err := os.Stat(filepath.Join(dataHome, "isolate")); !errors.Is(err, iofs.ErrNotExist) {
-		t.Errorf("store root exists (err %v), want it never created with an explicit config", err)
+	if _, err := os.Stat(filepath.Join(dataHome, "isolate", "projects")); !errors.Is(err, iofs.ErrNotExist) {
+		t.Errorf("stores exist (err %v), want it never created with an explicit config", err)
 	}
 }
 
-func TestPlanAgentWithoutTemplateGetsNoStore(t *testing.T) {
+// A profile with no files in the assets builds no store: the fixture holds
+// only pi's.
+func TestPlanProfileWithoutFilesGetsNoStore(t *testing.T) {
 	_, folder := stateEnv(t)
-	pl := mustPlan(t, stateTemplates(), planner.RunRequest{Folder: folder, Agent: "claude"})
+	pl := mustPlan(t, stateAssets(), planner.RunRequest{Folder: folder, Agent: "claude"})
 	if pl.StateDir != "" {
-		t.Fatalf("StateDir = %s, want none for an agent without a template", pl.StateDir)
+		t.Fatalf("StateDir = %s, want none for a profile without files", pl.StateDir)
 	}
 }
 
 func TestPlanInterruptedInitialWriteIsFinishedNextRun(t *testing.T) {
 	_, folder := stateEnv(t)
-	broken := failingFS{FS: stateTemplates(), fail: "agents/pi/templates/default/initial/agent/settings.json"}
+	broken := failingFS{FS: stateAssets(), fail: "agents/pi/profiles/default/initial/agent/settings.json"}
 
 	if _, err := planWith(t, broken, planner.RunRequest{Folder: folder}); !errors.Is(err, errUnreadable) {
 		t.Fatalf("Plan err = %v, want the initial write to fail", err)
 	}
-	pl := mustPlan(t, stateTemplates(), planner.RunRequest{Folder: folder})
+	pl := mustPlan(t, stateAssets(), planner.RunRequest{Folder: folder})
 	for file, want := range map[string]string{"agent/settings.json": "{}", "agent/notes.md": "# memory\n"} {
 		if got := readFile(t, filepath.Join(pl.StateDir, filepath.FromSlash(file))); got != want {
 			t.Errorf("%s after an interrupted initial write = %q, want %q", file, got, want)
@@ -235,7 +237,7 @@ func TestPlanWritesInitialFilesIntoExistingStoreDir(t *testing.T) {
 	store := filepath.Join(dataHome, "isolate", "projects", storeKey(resolved), "pi", "default")
 	writeFile(t, filepath.Join(store, filepath.FromSlash("agent/notes.md")), "already here\n")
 
-	mustPlan(t, stateTemplates(), planner.RunRequest{Folder: folder})
+	mustPlan(t, stateAssets(), planner.RunRequest{Folder: folder})
 
 	if got := readFile(t, filepath.Join(store, filepath.FromSlash("agent/settings.json"))); got != "{}" {
 		t.Errorf("settings.json = %q, want the initial files written", got)
@@ -248,12 +250,12 @@ func TestPlanWritesInitialFilesIntoExistingStoreDir(t *testing.T) {
 // Initial files are written once: one the agent deleted stays deleted.
 func TestPlanWritesInitialFilesOnlyOnce(t *testing.T) {
 	_, folder := stateEnv(t)
-	store := mustPlan(t, stateTemplates(), planner.RunRequest{Folder: folder}).StateDir
+	store := mustPlan(t, stateAssets(), planner.RunRequest{Folder: folder}).StateDir
 	notesMD := filepath.Join(store, filepath.FromSlash("agent/notes.md"))
 	if err := os.Remove(notesMD); err != nil {
 		t.Fatal(err)
 	}
-	mustPlan(t, stateTemplates(), planner.RunRequest{Folder: folder})
+	mustPlan(t, stateAssets(), planner.RunRequest{Folder: folder})
 	if _, err := os.Stat(notesMD); !errors.Is(err, iofs.ErrNotExist) {
 		t.Errorf("deleted notes.md came back (err %v), want initial files written once", err)
 	}
@@ -275,13 +277,13 @@ func replaceWithSymlink(t *testing.T, path, target string) {
 // isolate's managed-file sync writes into writes on the host.
 func TestPlanManagedReplacesPlantedFileLink(t *testing.T) {
 	_, folder := stateEnv(t)
-	store := mustPlan(t, stateTemplates(), planner.RunRequest{Folder: folder}).StateDir
+	store := mustPlan(t, stateAssets(), planner.RunRequest{Folder: folder}).StateDir
 	victim := filepath.Join(t.TempDir(), "victim")
 	writeFile(t, victim, "host data\n")
 	appendSystem := filepath.Join(store, filepath.FromSlash("agent/APPEND_SYSTEM.md"))
 	replaceWithSymlink(t, appendSystem, victim)
 
-	mustPlan(t, stateTemplates(), planner.RunRequest{Folder: folder})
+	mustPlan(t, stateAssets(), planner.RunRequest{Folder: folder})
 
 	if got := readFile(t, victim); got != "host data\n" {
 		t.Errorf("host file = %q, want it untouched", got)
@@ -299,12 +301,12 @@ func TestPlanManagedNeverWritesThroughPlantedDirLinks(t *testing.T) {
 	for _, dir := range []string{"agent", "agent/skills"} {
 		t.Run(dir, func(t *testing.T) {
 			_, folder := stateEnv(t)
-			store := mustPlan(t, stateTemplates(), planner.RunRequest{Folder: folder}).StateDir
+			store := mustPlan(t, stateAssets(), planner.RunRequest{Folder: folder}).StateDir
 			outside := t.TempDir()
 			replaceWithSymlink(t, filepath.Join(store, dir), outside)
 
 			// The rerun replaces the link with a real dir and writes there.
-			mustPlan(t, stateTemplates(), planner.RunRequest{Folder: folder})
+			mustPlan(t, stateAssets(), planner.RunRequest{Folder: folder})
 
 			if entries, err := os.ReadDir(outside); err != nil || len(entries) != 0 {
 				t.Errorf("host dir holds %v (err %v), want it untouched", entries, err)
@@ -352,10 +354,10 @@ func TestPlanManagedRepairsWhatTheAgentChanged(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			_, folder := stateEnv(t)
-			store := mustPlan(t, stateTemplates(), planner.RunRequest{Folder: folder}).StateDir
+			store := mustPlan(t, stateAssets(), planner.RunRequest{Folder: folder}).StateDir
 			damage(t, store)
 
-			mustPlan(t, stateTemplates(), planner.RunRequest{Folder: folder})
+			mustPlan(t, stateAssets(), planner.RunRequest{Folder: folder})
 
 			for file, want := range map[string]string{
 				"agent/models.json":              "{}",
@@ -372,8 +374,8 @@ func TestPlanManagedRepairsWhatTheAgentChanged(t *testing.T) {
 
 func TestPlanManagedLeavesNoTempFiles(t *testing.T) {
 	_, folder := stateEnv(t)
-	store := mustPlan(t, stateTemplates(), planner.RunRequest{Folder: folder}).StateDir
-	mustPlan(t, stateTemplates(), planner.RunRequest{Folder: folder})
+	store := mustPlan(t, stateAssets(), planner.RunRequest{Folder: folder}).StateDir
+	mustPlan(t, stateAssets(), planner.RunRequest{Folder: folder})
 	for _, f := range filesUnderDir(t, store) {
 		if strings.Contains(f, ".isolate-") {
 			t.Errorf("leftover temp file %s", f)
@@ -381,67 +383,60 @@ func TestPlanManagedLeavesNoTempFiles(t *testing.T) {
 	}
 }
 
-func TestPlanProfileNamesTemplate(t *testing.T) {
+func TestPlanProfileKeysItsOwnStore(t *testing.T) {
 	_, folder := stateEnv(t)
-	tmpls := stateTemplates()
-	tmpls["agents/pi/templates/ablated/initial/agent/settings.json"] = &fstest.MapFile{Data: []byte(`{"ablated":true}`)}
-	profile := filepath.Join(t.TempDir(), "renamed-copy.json")
-	writeFile(t, profile, `{"template": "ablated"}`)
+	tmpls := stateAssets()
+	tmpls["agents/pi/profiles/ablated/initial/agent/settings.json"] = &fstest.MapFile{Data: []byte(`{"ablated":true}`)}
 
-	pl := mustPlan(t, tmpls, planner.RunRequest{Folder: folder, ProfilePath: profile})
+	pl := mustPlan(t, tmpls, planner.RunRequest{Folder: folder, Profile: "ablated"})
 
 	if filepath.Base(pl.StateDir) != "ablated" {
-		t.Fatalf("StateDir = %s, want it keyed by the template, not the profile file", pl.StateDir)
+		t.Fatalf("StateDir = %s, want it keyed by the profile", pl.StateDir)
 	}
 	if got := readFile(t, filepath.Join(pl.StateDir, filepath.FromSlash("agent/settings.json"))); got != `{"ablated":true}` {
-		t.Errorf("settings.json = %q, want the ablated template's", got)
+		t.Errorf("settings.json = %q, want the ablated profile's", got)
 	}
 	if _, err := os.Stat(filepath.Join(pl.StateDir, filepath.FromSlash("agent/notes.md"))); !errors.Is(err, iofs.ErrNotExist) {
-		t.Errorf("notes.md from another template leaked into the ablated store (err %v)", err)
+		t.Errorf("notes.md from another profile leaked into the ablated store (err %v)", err)
 	}
 }
 
-// A template name is one bundled template dir, never a path: ".", ".." or a
+// A profile name is one bundled profile dir, never a path: ".", ".." or a
 // name with a separator would point the store at a parent of other stores
 // (".." is the whole folder's entry, claude's credentials included) or at
-// another agent's template.
-func TestPlanTemplateMustNameOneBundledTemplate(t *testing.T) {
+// another agent's profile.
+func TestPlanProfileMustNameOneBundledProfile(t *testing.T) {
 	for _, tmpl := range []string{
 		".",
 		"..",
 		"../default",
-		"../../claude/templates/default",
+		"../../claude/profiles/default",
 		"default/initial",
 		"default/",
 		"/default",
 	} {
 		t.Run(tmpl, func(t *testing.T) {
 			dataHome, folder := stateEnv(t)
-			profile := filepath.Join(t.TempDir(), "p.json")
-			writeFile(t, profile, `{"template": "`+tmpl+`"}`)
-
-			_, err := planWith(t, claudeTemplates(), planner.RunRequest{Folder: folder, ProfilePath: profile})
+			_, err := planWith(t, claudeAssets(), planner.RunRequest{Folder: folder, Profile: tmpl})
 			if err == nil || !strings.Contains(err.Error(), strconv.Quote(tmpl)) {
-				t.Fatalf("Plan err = %v, want it to name template %q", err, tmpl)
+				t.Fatalf("Plan err = %v, want it to name profile %q", err, tmpl)
 			}
-			if _, err := os.Stat(filepath.Join(dataHome, "isolate")); !errors.Is(err, iofs.ErrNotExist) {
-				t.Errorf("store root exists (err %v), want nothing created", err)
+			if _, err := os.Stat(filepath.Join(dataHome, "isolate", "projects")); !errors.Is(err, iofs.ErrNotExist) {
+				t.Errorf("stores exist (err %v), want nothing created", err)
 			}
 		})
 	}
 }
 
-func TestPlanUnknownTemplateFailsBeforeCreatingAnything(t *testing.T) {
+func TestPlanUnknownProfileFailsBeforeCreatingAnything(t *testing.T) {
 	dataHome, folder := stateEnv(t)
-	profile := filepath.Join(t.TempDir(), "p.json")
-	writeFile(t, profile, `{"template": "ablatd"}`)
 
-	_, err := planWith(t, stateTemplates(), planner.RunRequest{Folder: folder, ProfilePath: profile})
+	_, err := planWith(t, stateAssets(), planner.RunRequest{Folder: folder, Profile: "ablatd"})
 	if err == nil || !strings.Contains(err.Error(), `"ablatd"`) {
-		t.Fatalf("Plan err = %v, want it to name the unknown template", err)
+		t.Fatalf("Plan err = %v, want it to name the unknown profile", err)
 	}
-	if _, err := os.Stat(filepath.Join(dataHome, "isolate")); !errors.Is(err, iofs.ErrNotExist) {
-		t.Errorf("store root exists (err %v), want nothing created", err)
+	if _, err := os.Stat(filepath.Join(dataHome, "isolate", "projects")); !errors.Is(err, iofs.ErrNotExist) {
+		t.Errorf("stores exist (err %v), want nothing created", err)
 	}
 }
 
@@ -459,7 +454,7 @@ func TestPlanClaudeGetsPerFolderProjectsDir(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	shared := t.TempDir()
+	shared := realTempDir(t)
 	writeFile(t, filepath.Join(shared, "projects", "-workspace", "memory", "MEMORY.md"), "shared\n")
 
 	projectsHost := func(folder string) string {
@@ -476,7 +471,7 @@ func TestPlanClaudeGetsPerFolderProjectsDir(t *testing.T) {
 		if err := os.Mkdir(folder, 0o750); err != nil {
 			t.Fatal(err)
 		}
-		pl := mustPlan(t, claudeTemplates(), planner.RunRequest{Folder: folder, Agent: "claude", Config: shared})
+		pl := mustPlan(t, claudeAssets(), planner.RunRequest{Folder: folder, Agent: "claude", Config: shared})
 
 		want := []container.Mount{
 			{Host: pl.AbsTarget, Target: "/workspace"},
@@ -499,20 +494,42 @@ func TestPlanClaudeGetsPerFolderProjectsDir(t *testing.T) {
 	}
 }
 
-// claudeTemplates adds a claude default template to stateTemplates.
-func claudeTemplates() fstest.MapFS {
-	tmpls := stateTemplates()
-	tmpls["agents/claude/templates/default/initial/settings.json"] = &fstest.MapFile{Data: []byte(`{"model":"opus"}`)}
-	tmpls["agents/claude/templates/default/shared-instructions"] = &fstest.MapFile{}
+// A run without --config mounts the whole store, so the agent can swap its
+// projects dir for a link to any host dir; a later --config run, which mounts
+// only that projects dir, must mount a real dir in the store, not the link.
+func TestPlanClaudeProjectsDirReplacesPlantedLink(t *testing.T) {
+	_, folder := stateEnv(t)
+	store := mustPlan(t, claudeAssets(), planner.RunRequest{Folder: folder, Agent: "claude"}).StateDir
+	outside := t.TempDir()
+	projects := filepath.Join(store, "projects")
+	replaceWithSymlink(t, projects, outside)
+
+	pl := mustPlan(t, claudeAssets(), planner.RunRequest{Folder: folder, Agent: "claude", Config: realTempDir(t)})
+
+	if got := pl.Spec.Mounts[len(pl.Spec.Mounts)-1].Host; got != projects {
+		t.Fatalf("projects mount host = %s, want %s", got, projects)
+	}
+	if info, err := os.Lstat(projects); err != nil || !info.IsDir() {
+		t.Errorf("projects dir is %v (err %v), want the link replaced by a real dir", info, err)
+	}
+	if entries, err := os.ReadDir(outside); err != nil || len(entries) != 0 {
+		t.Errorf("host dir holds %v (err %v), want it untouched", entries, err)
+	}
+}
+
+// claudeAssets adds a claude default profile to stateAssets.
+func claudeAssets() fstest.MapFS {
+	tmpls := stateAssets()
+	tmpls["agents/claude/profiles/default/initial/settings.json"] = &fstest.MapFile{Data: []byte(`{"model":"opus"}`)}
 	tmpls["shared/AGENTS.md"] = &fstest.MapFile{Data: []byte("# isolate\n")}
 	return tmpls
 }
 
-// With a template, claude's whole config dir is the folder's store: login,
+// With a profile, claude's whole config dir is the folder's store: login,
 // settings, .claude.json and transcripts all persist per folder in one mount,
 // and transcripts kept by earlier runs (when only projects/ was mounted)
 // carry over, since that dir is the same one inside the store.
-func TestPlanClaudeTemplateMountsStoreAsConfigDir(t *testing.T) {
+func TestPlanClaudeProfileMountsStoreAsConfigDir(t *testing.T) {
 	dataHome, folder := stateEnv(t)
 	claude, err := agent.Lookup("claude")
 	if err != nil {
@@ -526,7 +543,7 @@ func TestPlanClaudeTemplateMountsStoreAsConfigDir(t *testing.T) {
 	earlier := filepath.Join(store, "projects", "-workspace", "s.jsonl")
 	writeFile(t, earlier, "earlier\n")
 
-	pl := mustPlan(t, claudeTemplates(), planner.RunRequest{Folder: folder, Agent: "claude"})
+	pl := mustPlan(t, claudeAssets(), planner.RunRequest{Folder: folder, Agent: "claude"})
 
 	if pl.StateDir != store {
 		t.Fatalf("StateDir = %s, want %s", pl.StateDir, store)
@@ -556,7 +573,7 @@ func TestPlanClaudeWithoutConfigStillGetsProjectsDir(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	pl := mustPlan(t, stateTemplates(), planner.RunRequest{Folder: folder, Agent: "claude"})
+	pl := mustPlan(t, stateAssets(), planner.RunRequest{Folder: folder, Agent: "claude"})
 	if len(pl.Spec.Mounts) != 2 || pl.Spec.Mounts[1].Target != claude.ProjectsDir {
 		t.Fatalf("mounts = %v, want only the folder and its projects dir", pl.Spec.Mounts)
 	}
@@ -578,44 +595,21 @@ func filesUnderDir(t *testing.T, root string) []string {
 	return files
 }
 
-// ablatedTemplates adds a second pi template to stateTemplates.
-func ablatedTemplates() fstest.MapFS {
-	tmpls := stateTemplates()
-	tmpls["agents/pi/templates/ablated/initial/agent/settings.json"] = &fstest.MapFile{Data: []byte(`{"ablated":true}`)}
+// ablatedAssets adds a second pi profile to stateAssets.
+func ablatedAssets() fstest.MapFS {
+	tmpls := stateAssets()
+	tmpls["agents/pi/profiles/ablated/initial/agent/settings.json"] = &fstest.MapFile{Data: []byte(`{"ablated":true}`)}
 	return tmpls
 }
 
-// A profile's template names its own agent's flow; overriding the agent to
-// one with no bundled templates must not fail the run.
-func TestPlanProfileTemplateIgnoredForAgentWithoutTemplates(t *testing.T) {
-	dataHome, folder := stateEnv(t)
-	profile := filepath.Join(t.TempDir(), "ablated.json")
-	writeFile(t, profile, `{"agent": "pi", "template": "ablated"}`)
-
-	pl := mustPlan(t, ablatedTemplates(), planner.RunRequest{
-		Folder: folder, Agent: "claude", ProfilePath: profile, Set: planner.RunRequestSet{Agent: true},
-	})
-
-	resolved, err := filepath.EvalSymlinks(folder)
-	if err != nil {
-		t.Fatal(err)
-	}
-	want := filepath.Join(dataHome, "isolate", "projects", storeKey(resolved), "claude", "default", "projects")
-	if got := pl.Spec.Mounts[len(pl.Spec.Mounts)-1].Host; got != want {
-		t.Fatalf("claude projects dir = %s, want the default template's %s", got, want)
-	}
-}
-
-// A misspelled template fails even when an explicit config means the store
+// A misspelled profile fails even when an explicit config means the store
 // would not be used.
-func TestPlanUnknownTemplateFailsWithExplicitConfig(t *testing.T) {
+func TestPlanUnknownProfileFailsWithExplicitConfig(t *testing.T) {
 	_, folder := stateEnv(t)
-	profile := filepath.Join(t.TempDir(), "p.json")
-	writeFile(t, profile, `{"template": "ablatd"}`)
 
-	_, err := planWith(t, ablatedTemplates(), planner.RunRequest{Folder: folder, ProfilePath: profile, Config: t.TempDir()})
+	_, err := planWith(t, ablatedAssets(), planner.RunRequest{Folder: folder, Profile: "ablatd", Config: t.TempDir()})
 	if err == nil || !strings.Contains(err.Error(), `"ablatd"`) {
-		t.Fatalf("Plan err = %v, want it to name the unknown template", err)
+		t.Fatalf("Plan err = %v, want it to name the unknown profile", err)
 	}
 }
 
@@ -635,45 +629,59 @@ func TestPlanFailingChecksCreateNoState(t *testing.T) {
 				lookPath = func(string) (string, error) { return "", iofs.ErrNotExist }
 			}
 			req.Agent, req.Network = "pi", "ollama"
-			if _, err := planner.NewForTest(lookPath, nil, stateTemplates()).Plan(req); err == nil {
+			if _, err := planner.NewForTest(lookPath, nil, stateAssets()).Plan(req); err == nil {
 				t.Fatal("Plan succeeded, want the check to fail")
 			}
-			if _, err := os.Stat(filepath.Join(dataHome, "isolate")); !errors.Is(err, iofs.ErrNotExist) {
-				t.Errorf("store root exists (err %v), want nothing created", err)
+			if _, err := os.Stat(filepath.Join(dataHome, "isolate", "projects")); !errors.Is(err, iofs.ErrNotExist) {
+				t.Errorf("stores exist (err %v), want nothing created", err)
 			}
 		})
 	}
 }
 
-// instructionsTemplates opts pi's default template into the shared
-// instructions and adds an ablated template that doesn't opt in.
-func instructionsTemplates() fstest.MapFS {
-	tmpls := ablatedTemplates()
-	tmpls["agents/pi/templates/default/shared-instructions"] = &fstest.MapFile{}
+// instructionsAssets adds the shared instructions file and pi's ablated
+// profile, which has them off in the agent registry.
+func instructionsAssets() fstest.MapFS {
+	tmpls := ablatedAssets()
 	tmpls["shared/AGENTS.md"] = &fstest.MapFile{Data: []byte("# isolate\nrules\n")}
 	return tmpls
 }
 
 // Every agent gets the one shared AGENTS.md, at the path it reads, rewritten
 // on every run over whatever is there (notes belong in memory/, not here); a
-// template that doesn't opt in gets none.
+// profile that doesn't opt in gets none.
 func TestPlanWritesSharedInstructions(t *testing.T) {
 	_, folder := stateEnv(t)
-	store := mustPlan(t, instructionsTemplates(), planner.RunRequest{Folder: folder}).StateDir
+	store := mustPlan(t, instructionsAssets(), planner.RunRequest{Folder: folder}).StateDir
 	agentsMD := filepath.Join(store, filepath.FromSlash("agent/AGENTS.md"))
 	if got := readFile(t, agentsMD); got != "# isolate\nrules\n" {
 		t.Fatalf("AGENTS.md = %q, want the shared instructions", got)
 	}
 	writeFile(t, agentsMD, "# my notes\nlearned\n")
-	mustPlan(t, instructionsTemplates(), planner.RunRequest{Folder: folder})
+	mustPlan(t, instructionsAssets(), planner.RunRequest{Folder: folder})
 	if got := readFile(t, agentsMD); got != "# isolate\nrules\n" {
 		t.Errorf("AGENTS.md = %q, want the shared instructions back", got)
 	}
 
-	profile := filepath.Join(t.TempDir(), "ablated.json")
-	writeFile(t, profile, `{"template": "ablated"}`)
-	ablated := mustPlan(t, instructionsTemplates(), planner.RunRequest{Folder: folder, ProfilePath: profile}).StateDir
+	ablated := mustPlan(t, instructionsAssets(), planner.RunRequest{Folder: folder, Profile: "ablated"}).StateDir
 	if _, err := os.Stat(filepath.Join(ablated, filepath.FromSlash("agent/AGENTS.md"))); !errors.Is(err, iofs.ErrNotExist) {
 		t.Errorf("ablated store got the shared instructions (err %v)", err)
+	}
+}
+
+// Settings live in the agent registry, so a profile dir it doesn't list is
+// refused before anything is written, never run with guessed settings.
+func TestPlanRefusesProfileMissingFromAgentRegistry(t *testing.T) {
+	dataHome, folder := stateEnv(t)
+	tmpls := stateAssets()
+	tmpls["agents/pi/profiles/unlisted/initial/agent/settings.json"] = &fstest.MapFile{Data: []byte("{}")}
+
+	_, err := planWith(t, tmpls, planner.RunRequest{Folder: folder, Profile: "unlisted"})
+
+	if err == nil || !strings.Contains(err.Error(), "is not a profile of agent") {
+		t.Errorf("Plan err = %v, want it refused as no profile of the agent", err)
+	}
+	if _, err := os.Stat(filepath.Join(dataHome, "isolate", "projects")); !errors.Is(err, iofs.ErrNotExist) {
+		t.Errorf("isolate dir exists (err %v), want nothing created", err)
 	}
 }
