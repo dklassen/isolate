@@ -70,8 +70,8 @@ COPY ulogd.conf /etc/ulogd.conf
 # is FirewallLogDir in internal/network/network.go; TestContainerfileCreatesFirewallLogDir
 # checks they match.
 RUN install -d -m 700 /var/log/isolate
-# Per-agent start scripts, copied by name rather than as agents/: a local
-# checkout may still hold the retired agents/claude/config/, with credentials
+# Per-agent start scripts, copied by name rather than as agents/: an old
+# checkout may still hold an agent config dir, with credentials
 # and session history that must never be baked into the image (.dockerignore
 # also keeps it out of the build).
 COPY agents/pi/start.sh /opt/isolate/agents/pi/

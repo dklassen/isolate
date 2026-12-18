@@ -57,20 +57,17 @@ commands:
     desc: Compile the isolate binary
     run: go build -o "$ISOLATE_BIN" .
 
-  # The root and internal packages are listed explicitly rather than
-  # `./...`: claude used to write scratch .go files under the retired,
-  # gitignored assets/agents/claude/config/home, which `./...` would load.
   test:
     desc: Run the test suite
-    run: go test -cover . ./internal/... "$@"
+    run: go test -cover ./... "$@"
 
   fmt:
     desc: Format the codebase with the formatters golangci-lint enforces
-    run: go tool golangci-lint fmt . ./internal/...
+    run: go tool golangci-lint fmt ./...
 
   lint:
     desc: Run golangci-lint on the codebase
-    run: go tool golangci-lint run . ./internal/...
+    run: go tool golangci-lint run ./...
 
   run:
     desc: "Run isolate with the pi agent (usage: dev run <folder> [isolate flags])"
@@ -79,7 +76,9 @@ commands:
     # mounts the folder's own config store (README "Agent state").
     depends: [system:check, bin:check]
     run: |
-      firewall_log="${XDG_DATA_HOME:-$HOME/.local/share}/isolate/firewall"
+      # A relative XDG_DATA_HOME is ignored, as by isolate (internal/planner dataDir).
+      case "${XDG_DATA_HOME:-}" in /*) data_home="$XDG_DATA_HOME" ;; *) data_home="$HOME/.local/share" ;; esac
+      firewall_log="$data_home/isolate/firewall"
       mkdir -p "$firewall_log"
       exec "./$ISOLATE_BIN" run --agent pi --firewall-log "$firewall_log" "$@"
 
@@ -88,31 +87,28 @@ commands:
     # No --config: isolate mounts the folder's own config store (README
     # "Agent state"), and claude asks for an interactive /login on a folder's
     # first run. No secrets:check dep: the secrets file is passed only when it
-    # happens to exist, e.g. for GH_TOKEN. --network open: Claude Code needs
+    # happens to exist, e.g. for GH_TOKEN. It lives outside the repo, which
+    # every run of the repo can read. --network open: Claude Code needs
     # Anthropic's API.
     depends: [system:check, bin:check]
     run: |
-      secrets_file=assets/env/secrets.env
+      # A relative XDG_CONFIG_HOME is ignored (XDG spec): it would point into the repo.
+      case "${XDG_CONFIG_HOME:-}" in /*) config_home="$XDG_CONFIG_HOME" ;; *) config_home="$HOME/.config" ;; esac
+      secrets_file="$config_home/isolate/secrets.env"
       if [ -f "$secrets_file" ]; then
         set -- --secrets-file "$secrets_file" "$@"
       fi
       exec "./$ISOLATE_BIN" run --agent claude --network open "$@"
 
   run:profile:
-    desc: "Run isolate with a profile from assets/profiles (usage: dev run:profile <profile> -- <folder> [isolate flags])"
-    # No secrets file unless the profile lists one: profiles are for runs
-    # that should see less, not more.
+    desc: "Run isolate with one of pi's profiles (usage: dev run:profile <profile> -- <folder> [isolate flags])"
+    # No secrets file: profiles like ablated are for runs that should see
+    # less, not more.
     depends: [system:check, bin:check]
     args:
       - name: profile
-        desc: Name of a file in assets/profiles, without .json
-    run: |
-      file="assets/profiles/$PROFILE.json"
-      if [ ! -f "$file" ]; then
-        echo "$file is missing; the profile must name a file in assets/profiles, without .json" >&2
-        exit 1
-      fi
-      exec "./$ISOLATE_BIN" run --profile "$file" "$@"
+        desc: Name of a profile in internal/agent/agent.go, e.g. ablated
+    run: exec "./$ISOLATE_BIN" run --profile "$PROFILE" "$@"
 
   agents:bump:
     desc: "Pin a package in an agent's package.json and re-resolve its lockfile; adds it if absent"
@@ -224,10 +220,13 @@ commands:
       fi
 
   secrets:check:
-    desc: Verify assets/env/secrets.env exists (GH_TOKEN, etc.)
+    desc: Verify the secrets file exists outside the repo (GH_TOKEN, etc.)
     run: |
-      if [ ! -f assets/env/secrets.env ]; then
-        echo "assets/env/secrets.env is missing. Copy assets/env/secrets.env.example to assets/env/secrets.env and fill in real values (see README)." >&2
+      # A relative XDG_CONFIG_HOME is ignored (XDG spec): it would point into the repo.
+      case "${XDG_CONFIG_HOME:-}" in /*) config_home="$XDG_CONFIG_HOME" ;; *) config_home="$HOME/.config" ;; esac
+      secrets_file="$config_home/isolate/secrets.env"
+      if [ ! -f "$secrets_file" ]; then
+        echo "$secrets_file is missing. Copy assets/env/secrets.env.example there and fill in real values (see README)." >&2
         exit 1
       fi
 
