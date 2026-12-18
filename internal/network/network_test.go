@@ -1,7 +1,9 @@
 package network
 
 import (
+	"errors"
 	"reflect"
+	"strings"
 	"testing"
 
 	"github.com/dklassen/isolate/internal/container"
@@ -9,18 +11,26 @@ import (
 
 var testHost = HostAddr{Alias: "h", IP: "10.0.0.1"}
 
-func TestParseRoundTrips(t *testing.T) {
+func TestParse(t *testing.T) {
 	for _, mode := range Modes() {
 		got, err := Parse(mode.String())
-		if err != nil {
-			t.Fatalf("Parse(%q): %v", mode, err)
-		}
-		if got != mode {
-			t.Fatalf("Parse(%q) = %v, want %v", mode, got, mode)
+		if err != nil || got != mode {
+			t.Errorf("Parse(%q) = %v, %v; want %v", mode, got, err, mode)
 		}
 	}
-	if _, err := Parse("none"); err == nil {
-		t.Fatal("Parse(none): expected error, got nil")
+
+	// Names match exactly; anything else is refused with the known names.
+	for _, name := range []string{"", "none", "Ollama", " ollama", "ollama "} {
+		_, err := Parse(name)
+		if !errors.Is(err, errUnknownMode) {
+			t.Errorf("Parse(%q) error = %v, want errUnknownMode", name, err)
+			continue
+		}
+		for _, mode := range Modes() {
+			if !strings.Contains(err.Error(), mode.String()) {
+				t.Errorf("Parse(%q) error %q doesn't list %q", name, err, mode)
+			}
+		}
 	}
 }
 
@@ -31,87 +41,120 @@ func TestModesIsACopy(t *testing.T) {
 	}
 }
 
-// An unset Reach must not grant the internet.
-func TestReachZeroValueIsHostOnly(t *testing.T) {
-	var r Reach
-	if got := r.network(); got != HostOnlyNetwork {
-		t.Fatalf("zero Reach joins %q, want %q", got, HostOnlyNetwork)
-	}
-}
-
-// What a firewalled mode sends comes from its Firewall, resolved against
-// the host it is given; no mode is singled out by name.
-func TestApplyWithFirewallSendsItsAllowlist(t *testing.T) {
-	m := Mode{name: "two-ports", reach: HostOnly, firewall: &Firewall{
-		Allow: []HostPort{{Proto: TCP, Port: 1}, {Proto: TCP, Port: 2}},
-	}}
-	var spec container.Spec
-	m.Apply(&spec, testHost)
-
-	want := container.Spec{
-		Network: HostOnlyNetwork,
-		Caps:    []string{"NET_ADMIN"},
-		Env:     []string{"ISOLATE_EGRESS=tcp:h=10.0.0.1:1 tcp:h=10.0.0.1:2"},
-	}
-	if !reflect.DeepEqual(spec, want) {
-		t.Fatalf("Apply() = %+v, want %+v", spec, want)
-	}
-	if !m.HasFirewall() {
-		t.Fatal("HasFirewall() = false for a mode with a Firewall")
-	}
-}
-
-func TestApplyWithoutFirewallAddsNoCapsOrEnv(t *testing.T) {
-	for _, m := range []Mode{{name: "host-only", reach: HostOnly}, {name: "internet", reach: Internet}} {
-		var spec container.Spec
-		m.Apply(&spec, testHost)
-		if spec.Caps != nil || spec.Env != nil || m.HasFirewall() {
-			t.Errorf("%s: Caps=%v Env=%v HasFirewall=%v, want none", m, spec.Caps, spec.Env, m.HasFirewall())
-		}
-	}
-}
-
-func TestApplyOpenClearsANetworkAlreadySet(t *testing.T) {
-	spec := container.Spec{Network: HostOnlyNetwork}
-	Open.Apply(&spec, testHost)
-	if spec.Network != DefaultNetwork {
-		t.Fatalf("Network = %q, want DefaultNetwork", spec.Network)
-	}
-}
-
-func TestEndpointString(t *testing.T) {
-	got := Endpoint{Proto: TCP, Host: "h", IP: "fd00::1", Port: 80}.String()
-	if want := "tcp:h=fd00::1:80"; got != want {
-		t.Fatalf("String() = %q, want %q", got, want)
-	}
-}
-
-// The modes isolate ships, checked against what each promises.
-func TestDeclaredModes(t *testing.T) {
+// Apply writes what a mode permits to the spec: the network from its
+// reach, and with a firewall NET_ADMIN plus the allowlist resolved against
+// the host. The made-up modes check that this is derived from the fields,
+// not tied to the declared modes.
+func TestApply(t *testing.T) {
+	egress := func(v string) string { return EgressEnv + "=" + v }
 	tests := []struct {
-		mode    Mode
-		network string
-		egress  []Endpoint
+		name         string
+		mode         Mode
+		spec         container.Spec // before Apply
+		want         container.Spec
+		wantFirewall bool
 	}{{
-		mode:    Open,
-		network: DefaultNetwork,
+		name: "zero Mode fails closed to host-only",
+		mode: Mode{},
+		want: container.Spec{Network: HostOnlyNetwork},
 	}, {
-		mode:    Host,
-		network: HostOnlyNetwork,
+		name: "open",
+		mode: Open,
+		want: container.Spec{Network: DefaultNetwork},
 	}, {
-		mode:    Ollama,
-		network: HostOnlyNetwork,
-		egress:  []Endpoint{{Proto: TCP, Host: "h", IP: "10.0.0.1", Port: 11434}},
+		name: "open replaces a network already set",
+		mode: Open,
+		spec: container.Spec{Network: HostOnlyNetwork},
+		want: container.Spec{Network: DefaultNetwork},
+	}, {
+		name: "host",
+		mode: Host,
+		want: container.Spec{Network: HostOnlyNetwork},
+	}, {
+		name: "ollama",
+		mode: Ollama,
+		want: container.Spec{
+			Network: HostOnlyNetwork,
+			Caps:    []string{"NET_ADMIN"},
+			Env:     []string{egress("tcp:h=10.0.0.1:11434")},
+		},
+		wantFirewall: true,
+	}, {
+		name: "every allowed port, in order",
+		mode: Mode{reach: HostOnly, firewall: &Firewall{Allow: []HostPort{{TCP, 2}, {TCP, 1}}}},
+		want: container.Spec{
+			Network: HostOnlyNetwork,
+			Caps:    []string{"NET_ADMIN"},
+			Env:     []string{egress("tcp:h=10.0.0.1:2 tcp:h=10.0.0.1:1")},
+		},
+		wantFirewall: true,
+	}, {
+		name: "a firewall narrows internet reach too",
+		mode: Mode{reach: Internet, firewall: &Firewall{Allow: []HostPort{{TCP, 1}}}},
+		want: container.Spec{
+			Network: DefaultNetwork,
+			Caps:    []string{"NET_ADMIN"},
+			Env:     []string{egress("tcp:h=10.0.0.1:1")},
+		},
+		wantFirewall: true,
+	}, {
+		name: "a firewall that allows nothing still sends an empty allowlist",
+		mode: Mode{reach: HostOnly, firewall: &Firewall{}},
+		want: container.Spec{
+			Network: HostOnlyNetwork,
+			Caps:    []string{"NET_ADMIN"},
+			Env:     []string{egress("")},
+		},
+		wantFirewall: true,
+	}, {
+		name: "adds to caps and env already set",
+		mode: Ollama,
+		spec: container.Spec{Caps: []string{"SYS_PTRACE"}, Env: []string{"A=1"}},
+		want: container.Spec{
+			Network: HostOnlyNetwork,
+			Caps:    []string{"SYS_PTRACE", "NET_ADMIN"},
+			Env:     []string{"A=1", egress("tcp:h=10.0.0.1:11434")},
+		},
+		wantFirewall: true,
+	}, {
+		name: "no firewall leaves caps and env alone",
+		mode: Host,
+		spec: container.Spec{Caps: []string{"SYS_PTRACE"}, Env: []string{"A=1"}},
+		want: container.Spec{
+			Network: HostOnlyNetwork,
+			Caps:    []string{"SYS_PTRACE"},
+			Env:     []string{"A=1"},
+		},
 	}}
 	for _, tt := range tests {
-		t.Run(tt.mode.String(), func(t *testing.T) {
-			if got := tt.mode.reach.network(); got != tt.network {
-				t.Errorf("network = %q, want %q", got, tt.network)
+		t.Run(tt.name, func(t *testing.T) {
+			got := tt.spec
+			tt.mode.Apply(&got, testHost)
+			if !reflect.DeepEqual(got, tt.want) {
+				t.Errorf("Apply() = %+v, want %+v", got, tt.want)
 			}
-			if got := tt.mode.Egress(testHost); !reflect.DeepEqual(got, tt.egress) {
-				t.Errorf("Egress() = %v, want %v", got, tt.egress)
+			if got := tt.mode.HasFirewall(); got != tt.wantFirewall {
+				t.Errorf("HasFirewall() = %v, want %v", got, tt.wantFirewall)
 			}
 		})
+	}
+}
+
+// String is the form firewall.sh parses; firewall_test.go checks the
+// script accepts it.
+func TestEndpointString(t *testing.T) {
+	tests := []struct {
+		ep   Endpoint
+		want string
+	}{
+		{Endpoint{Proto: TCP, Host: "h", IP: "10.0.0.1", Port: 80}, "tcp:h=10.0.0.1:80"},
+		{Endpoint{Proto: TCP, Host: "h", IP: "fd00::1", Port: 80}, "tcp:h=fd00::1:80"},
+		{Endpoint{Proto: TCP, Host: "h", IP: "10.0.0.1", Port: 65535}, "tcp:h=10.0.0.1:65535"},
+	}
+	for _, tt := range tests {
+		if got := tt.ep.String(); got != tt.want {
+			t.Errorf("%+v.String() = %q, want %q", tt.ep, got, tt.want)
+		}
 	}
 }
 

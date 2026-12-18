@@ -247,7 +247,7 @@ func TestFirewallInstallsWhatApplySends(t *testing.T) {
 			var want []string
 			if mode.HasFirewall() {
 				var accepts []string
-				for _, ep := range mode.Egress(host) {
+				for _, ep := range mode.egress(host) {
 					accepts = append(accepts, accept("iptables", ep.IP, strconv.Itoa(ep.Port)))
 				}
 				want = lockdown(true, accepts...)

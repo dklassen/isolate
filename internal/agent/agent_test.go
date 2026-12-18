@@ -61,25 +61,48 @@ func TestProfileSettings(t *testing.T) {
 	}
 }
 
-// With no options a profile changes nothing: the agent's own model, the
-// --network default, and no isolate instructions.
-func TestNewProfileDefaults(t *testing.T) {
-	p := NewProfile()
-	if p.Model() != "" || p.Network() != (network.Mode{}) || p.SharedInstructions() {
-		t.Fatalf("NewProfile() = model %q, network %q, shared %v; want all unset",
-			p.Model(), p.Network(), p.SharedInstructions())
+// A profile's settings are what its options say; with none it changes
+// nothing (the agent's own model, the --network default, no isolate
+// instructions), and a later option of the same kind wins.
+func TestNewProfile(t *testing.T) {
+	type settings struct {
+		model   string
+		network network.Mode
+		shared  bool
 	}
-}
-
-func TestNewProfileOptions(t *testing.T) {
-	p := NewProfile(WithModel("m"), WithNetwork(network.Host), WithSharedInstructions())
-	if got := p.Model(); got != "m" {
-		t.Errorf("Model() = %q, want m", got)
-	}
-	if got := p.Network(); got != network.Host {
-		t.Errorf("Network() = %v, want %v", got, network.Host)
-	}
-	if !p.SharedInstructions() {
-		t.Error("SharedInstructions() = false, want true")
+	tests := []struct {
+		name string
+		opts []ProfileOption
+		want settings
+	}{{
+		name: "no options",
+	}, {
+		name: "model",
+		opts: []ProfileOption{WithModel("m")},
+		want: settings{model: "m"},
+	}, {
+		name: "network",
+		opts: []ProfileOption{WithNetwork(network.Host)},
+		want: settings{network: network.Host},
+	}, {
+		name: "shared instructions",
+		opts: []ProfileOption{WithSharedInstructions()},
+		want: settings{shared: true},
+	}, {
+		name: "all",
+		opts: []ProfileOption{WithModel("m"), WithNetwork(network.Ollama), WithSharedInstructions()},
+		want: settings{model: "m", network: network.Ollama, shared: true},
+	}, {
+		name: "the last of a kind wins",
+		opts: []ProfileOption{WithModel("a"), WithNetwork(network.Open), WithModel("b"), WithNetwork(network.Host)},
+		want: settings{model: "b", network: network.Host},
+	}}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			p := NewProfile(tt.opts...)
+			if got := (settings{p.Model(), p.Network(), p.SharedInstructions()}); got != tt.want {
+				t.Errorf("NewProfile() = %+v, want %+v", got, tt.want)
+			}
+		})
 	}
 }

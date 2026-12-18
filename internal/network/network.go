@@ -153,8 +153,8 @@ func Parse(s string) (Mode, error) {
 // has dropped packets to log.
 func (m Mode) HasFirewall() bool { return m.firewall != nil }
 
-// Egress is m's allowlist resolved against host; nil without a firewall.
-func (m Mode) Egress(host HostAddr) []Endpoint {
+// egress is m's allowlist resolved against host; nil without a firewall.
+func (m Mode) egress(host HostAddr) []Endpoint {
 	if m.firewall == nil {
 		return nil
 	}
@@ -172,7 +172,7 @@ func (m Mode) Apply(spec *container.Spec, host HostAddr) {
 		return
 	}
 	// Sent even when empty: a Firewall that allows nothing denies everything.
-	eps := m.Egress(host)
+	eps := m.egress(host)
 	entries := make([]string, len(eps))
 	for i, ep := range eps {
 		entries[i] = ep.String()
