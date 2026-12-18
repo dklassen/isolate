@@ -22,8 +22,8 @@ jobs:
       - name: Generated files are current
         run: go run . generate && git diff --exit-code
       - name: Lint
-        run: go tool golangci-lint run .
+        run: go tool golangci-lint run ./...
       - name: Test
-        run: go test -race -cover .
+        run: go test -race -cover ./...
       - name: Vulnerabilities
-        run: go run golang.org/x/vuln/cmd/govulncheck@v1.9.0 .
+        run: go run golang.org/x/vuln/cmd/govulncheck@v1.9.0 ./...
