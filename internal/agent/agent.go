@@ -7,6 +7,8 @@ import (
 	"fmt"
 	"sort"
 	"strings"
+
+	"github.com/dklassen/isolate/internal/network"
 )
 
 var errUnknownAgent = errors.New("unknown agent")
@@ -54,9 +56,9 @@ type Profile struct {
 	// Model is passed to the agent as --model unless --model is given; ""
 	// leaves the agent's own default.
 	Model string
-	// Network is the network mode unless --network is given; "" leaves the
-	// flag default.
-	Network string
+	// Network is the network mode unless --network is given; the zero Mode
+	// leaves the flag default.
+	Network network.Mode
 	// SharedInstructions writes assets/shared/AGENTS.md to the agent's
 	// InstructionsFile on every run.
 	SharedInstructions bool
@@ -77,7 +79,7 @@ var harnesses = map[string]*Harness{
 			"default": {SharedInstructions: true},
 			// A local ablated model: offline but for the host's Ollama,
 			// and it never sees isolate's instructions.
-			"ablated": {Model: "ollama/qwen3-coder:30b", Network: "ollama", SharedInstructions: false},
+			"ablated": {Model: "ollama/qwen3-coder:30b", Network: network.Ollama, SharedInstructions: false},
 		},
 	},
 	"claude": {

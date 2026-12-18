@@ -15,6 +15,7 @@ import (
 
 	"github.com/dklassen/isolate/internal/agent"
 	"github.com/dklassen/isolate/internal/container"
+	"github.com/dklassen/isolate/internal/network"
 	"github.com/dklassen/isolate/internal/realpath"
 )
 
@@ -127,8 +128,8 @@ func (prof profile) apply(req *RunRequest) {
 	if !req.Set.Model && prof.Model != "" {
 		req.Model = prof.Model
 	}
-	if !req.Set.Network && prof.Network != "" {
-		req.Network = prof.Network
+	if !req.Set.Network && prof.Network != (network.Mode{}) {
+		req.Network = prof.Network.String()
 	}
 }
 

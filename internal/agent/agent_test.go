@@ -5,6 +5,8 @@ import (
 	"maps"
 	"strings"
 	"testing"
+
+	"github.com/dklassen/isolate/internal/network"
 )
 
 func TestLookupAgent(t *testing.T) {
@@ -42,7 +44,7 @@ func TestProfileSettings(t *testing.T) {
 	want := map[string]map[string]Profile{
 		"pi": {
 			"default": {SharedInstructions: true},
-			"ablated": {Model: "ollama/qwen3-coder:30b", Network: "ollama", SharedInstructions: false},
+			"ablated": {Model: "ollama/qwen3-coder:30b", Network: network.Ollama, SharedInstructions: false},
 		},
 		"claude": {
 			"default": {SharedInstructions: true},
