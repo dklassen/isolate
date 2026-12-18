@@ -180,6 +180,30 @@ func TestFirewallScript(t *testing.T) {
 		name:    "a glob is not expanded",
 		egress:  new("*"),
 		wantErr: true,
+	}, {
+		name:      "the highest port",
+		egress:    new("tcp:h=10.0.0.1:65535"),
+		ipv6:      true,
+		wantCalls: lockdown(true, accept("iptables", "10.0.0.1", "65535")),
+		wantHosts: []string{"10.0.0.1 h"},
+	}, {
+		name:    "port 0",
+		egress:  new("tcp:h=10.0.0.1:0"),
+		wantErr: true,
+	}, {
+		name:    "a port past 65535",
+		egress:  new("tcp:h=10.0.0.1:65536"),
+		wantErr: true,
+	}, {
+		name:    "an IPv6 endpoint in a container without IPv6",
+		egress:  new("tcp:h=fd00::1:80"),
+		ipv6:    false,
+		wantErr: true,
+	}, {
+		name:    "a valid entry before a bad one",
+		egress:  new("tcp:h=10.0.0.1:80 udp:h=10.0.0.1:53"),
+		ipv6:    true,
+		wantErr: true,
 	}}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -188,6 +212,11 @@ func TestFirewallScript(t *testing.T) {
 				t.Fatalf("err = %v, wantErr %v", got.err, tt.wantErr)
 			}
 			if tt.wantErr {
+				// Refused before any rule or pin, so a bad entry never
+				// leaves a half-built firewall.
+				if got.calls != nil || got.hosts != nil {
+					t.Errorf("refused, but installed calls %q and hosts %q", got.calls, got.hosts)
+				}
 				return
 			}
 			if !reflect.DeepEqual(got.calls, tt.wantCalls) {

@@ -18,17 +18,18 @@ log_dropped() {
   fi
 }
 
+# bad_entry stops the run: $1 is the entry, $2 why it was refused.
 bad_entry() {
-  echo "entrypoint.sh: error: egress entry '$1' is not tcp:host=ip:port; refusing to start without the egress firewall" >&2
+  echo "entrypoint.sh: error: egress entry '$1' $2; refusing to start without the egress firewall" >&2
   exit 1
 }
 
-# allow_endpoint proto:host=ip:port adds one ACCEPT rule and pins host to ip
-# in $hosts_file (host-only networks have no DNS).
-allow_endpoint() {
+# parse_entry splits proto:host=ip:port into proto, host, ip, port and
+# tables (iptables or ip6tables), or stops the run. It changes nothing.
+parse_entry() {
   case "$1" in
   tcp:?*=?*:?*) ;;
-  *) bad_entry "$1" ;;
+  *) bad_entry "$1" "is not tcp:host=ip:port" ;;
   esac
   proto="${1%%:*}"
   rest="${1#*:}"
@@ -37,22 +38,40 @@ allow_endpoint() {
   ip="${addr%:*}"
   port="${addr##*:}"
   case "$port" in
-  '' | *[!0-9]*) bad_entry "$1" ;;
+  '' | *[!0-9]*) bad_entry "$1" "has a port that is not a number" ;;
   esac
+  # At most 5 digits first, so the range check can't overflow.
+  if [ "${#port}" -gt 5 ] || [ "$port" -lt 1 ] || [ "$port" -gt 65535 ]; then
+    bad_entry "$1" "has a port outside 1-65535"
+  fi
   case "$ip" in
-  *:*) tables=ip6tables ;;
+  *:*)
+    $ipv6 || bad_entry "$1" "is IPv6, but the container has no IPv6"
+    tables=ip6tables
+    ;;
   *) tables=iptables ;;
   esac
+}
 
+# allow_endpoint adds the ACCEPT rule for one checked entry and pins its
+# host to its IP in $hosts_file (host-only networks have no DNS).
+allow_endpoint() {
+  parse_entry "$1"
   echo "$ip $host" >>"$hosts_file"
   "$tables" -A OUTPUT -p "$proto" -d "$ip" --dport "$port" -j ACCEPT
   echo "entrypoint.sh: egress allowed to $host ($ip) $proto/$port"
 }
 
 # lock_egress denies all outbound traffic except the space-separated
-# entries in $1. Any failure aborts the run rather than starting
-# unrestricted.
+# entries in $1. Every entry is checked before any rule is installed, so a
+# bad one stops the run with nothing half-built; any later failure also
+# stops it rather than starting unrestricted.
 lock_egress() {
+  set -f # split entries on spaces; never glob them
+  for entry in $1; do
+    parse_entry "$entry"
+  done
+
   # Dropped packets go to ulogd (assets/ulogd.conf) rather than the kernel
   # log, so they land in its firewall.json and nowhere else. Logging is
   # best-effort: without it the firewall still holds.
@@ -69,7 +88,6 @@ lock_egress() {
     ip6tables -A OUTPUT -o lo -j ACCEPT
   fi
 
-  set -f # split entries on spaces; never glob them
   for entry in $1; do
     allow_endpoint "$entry"
   done
