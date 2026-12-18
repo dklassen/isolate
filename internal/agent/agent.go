@@ -40,7 +40,7 @@ type Harness struct {
 	// /workspace, so without a per-folder mount every folder shares it.
 	ProjectsDir string
 	// InstructionsFile is the container-side path, inside ConfigDir, where the
-	// agent reads user-level instructions; a profile with SharedInstructions
+	// agent reads user-level instructions; a profile WithSharedInstructions
 	// gets assets/shared/AGENTS.md written there. "" if the agent has none.
 	InstructionsFile string
 	// Profiles are the ways to run the agent, by name (--profile; "default"
@@ -51,18 +51,54 @@ type Harness struct {
 
 // Profile is one way to run an agent: its run settings, here, and the files
 // its stores are built from, in assets/. Command-line flags override the
-// run settings.
+// run settings. Build one with NewProfile.
 type Profile struct {
-	// Model is passed to the agent as --model unless --model is given; ""
-	// leaves the agent's own default.
-	Model string
-	// Network is the network mode unless --network is given; the zero Mode
-	// leaves the flag default.
-	Network network.Mode
-	// SharedInstructions writes assets/shared/AGENTS.md to the agent's
-	// InstructionsFile on every run.
-	SharedInstructions bool
+	model              string
+	network            network.Mode
+	sharedInstructions bool
 }
+
+// ProfileOption sets one of a Profile's run settings.
+type ProfileOption func(*Profile)
+
+// NewProfile returns a profile with opts applied. With none, it leaves the
+// agent's own model and the --network default, and writes no isolate
+// instructions.
+func NewProfile(opts ...ProfileOption) Profile {
+	var p Profile
+	for _, opt := range opts {
+		opt(&p)
+	}
+	return p
+}
+
+// WithModel passes model to the agent as --model unless --model is given.
+func WithModel(model string) ProfileOption {
+	return func(p *Profile) { p.model = model }
+}
+
+// WithNetwork runs in mode unless --network is given.
+func WithNetwork(mode network.Mode) ProfileOption {
+	return func(p *Profile) { p.network = mode }
+}
+
+// WithSharedInstructions writes assets/shared/AGENTS.md to the agent's
+// InstructionsFile on every run.
+func WithSharedInstructions() ProfileOption {
+	return func(p *Profile) { p.sharedInstructions = true }
+}
+
+// Model is passed to the agent as --model unless --model is given; ""
+// leaves the agent's own default.
+func (p Profile) Model() string { return p.model }
+
+// Network is the network mode unless --network is given; the zero Mode
+// leaves the flag default.
+func (p Profile) Network() network.Mode { return p.network }
+
+// SharedInstructions reports whether assets/shared/AGENTS.md is written to
+// the agent's InstructionsFile on every run.
+func (p Profile) SharedInstructions() bool { return p.sharedInstructions }
 
 // agentHome is the home of the unprivileged user entrypoint.sh runs agents as;
 // keep in sync with assets/Containerfile.
@@ -76,10 +112,10 @@ var harnesses = map[string]*Harness{
 		SkillsDir:        agentHome + "/.pi/agent/skills",
 		InstructionsFile: agentHome + "/.pi/agent/AGENTS.md",
 		Profiles: map[string]Profile{
-			"default": {SharedInstructions: true},
+			"default": NewProfile(WithSharedInstructions()),
 			// A local ablated model: offline but for the host's Ollama,
 			// and it never sees isolate's instructions.
-			"ablated": {Model: "ollama/qwen3-coder:30b", Network: network.Ollama, SharedInstructions: false},
+			"ablated": NewProfile(WithModel("ollama/qwen3-coder:30b"), WithNetwork(network.Ollama)),
 		},
 	},
 	"claude": {
@@ -95,7 +131,7 @@ var harnesses = map[string]*Harness{
 		// AGENTS.md fallback looks only in the project's own dirs.
 		InstructionsFile: agentHome + "/.claude/CLAUDE.md",
 		Profiles: map[string]Profile{
-			"default": {SharedInstructions: true},
+			"default": NewProfile(WithSharedInstructions()),
 		},
 	},
 }

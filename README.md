@@ -90,7 +90,7 @@ run banner prints its path. Nothing is written into the folder itself. The files
 - `initial/` is written once and then belongs to the agent: pi's `agent/settings.json`, claude's
   `settings.json`.
 - `managed/` is rewritten on every run: pi's `agent/APPEND_SYSTEM.md` and `agent/models.json`, and
-  the skills in `assets/shared/skills/`. A profile with `SharedInstructions` also gets
+  the skills in `assets/shared/skills/`. A profile `WithSharedInstructions()` also gets
   [assets/shared/AGENTS.md](assets/shared/AGENTS.md), isolate's one instructions file for every
   agent (container rules, coding practices, git workflow), as pi's `agent/AGENTS.md` and claude's
   `CLAUDE.md`; claude never reads an `AGENTS.md` from `~/.claude`. It overwrites whatever is at
@@ -113,17 +113,17 @@ With `--config`, claude's `~/.claude/projects` is still kept per folder: each ru
 
 ## Profiles
 
-A profile is one way to run an agent. Its settings are in
+A profile is one way to run an agent. Its settings are set with `NewProfile` options in
 [internal/agent/agent.go](internal/agent/agent.go) (`Profiles`); its files, the ones its
 [store](#agent-state) is built from, are in `assets/agents/<agent>/profiles/<profile>/`. A run
 uses the agent's `default` profile unless `--profile` names another. Each profile has its own store
 per folder, so it shares no memory, sessions or settings with runs of another profile.
 
-| Setting              | Effect                                                                     |
-| -------------------- | -------------------------------------------------------------------------- |
-| `Model`              | Passed as `--model` unless `--model` is given                              |
-| `Network`            | The network mode unless `--network` is given                               |
-| `SharedInstructions` | Writes [assets/shared/AGENTS.md](assets/shared/AGENTS.md) into the store   |
+| Option                     | Effect                                                                   |
+| -------------------------- | ------------------------------------------------------------------------ |
+| `WithModel(m)`             | Passed as `--model` unless `--model` is given                            |
+| `WithNetwork(mode)`        | The network mode unless `--network` is given                             |
+| `WithSharedInstructions()` | Writes [assets/shared/AGENTS.md](assets/shared/AGENTS.md) into the store |
 
 pi's `ablated` profile runs a local model offline but for Ollama, without isolate's instructions:
 

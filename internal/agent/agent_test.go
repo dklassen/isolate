@@ -43,11 +43,11 @@ func TestLookupAgentUnknown(t *testing.T) {
 func TestProfileSettings(t *testing.T) {
 	want := map[string]map[string]Profile{
 		"pi": {
-			"default": {SharedInstructions: true},
-			"ablated": {Model: "ollama/qwen3-coder:30b", Network: network.Ollama, SharedInstructions: false},
+			"default": NewProfile(WithSharedInstructions()),
+			"ablated": NewProfile(WithModel("ollama/qwen3-coder:30b"), WithNetwork(network.Ollama)),
 		},
 		"claude": {
-			"default": {SharedInstructions: true},
+			"default": NewProfile(WithSharedInstructions()),
 		},
 	}
 	for name, tmpls := range want {
@@ -58,5 +58,28 @@ func TestProfileSettings(t *testing.T) {
 		if !maps.Equal(ag.Profiles, tmpls) {
 			t.Errorf("%s Profiles = %v, want %v", name, ag.Profiles, tmpls)
 		}
+	}
+}
+
+// With no options a profile changes nothing: the agent's own model, the
+// --network default, and no isolate instructions.
+func TestNewProfileDefaults(t *testing.T) {
+	p := NewProfile()
+	if p.Model() != "" || p.Network() != (network.Mode{}) || p.SharedInstructions() {
+		t.Fatalf("NewProfile() = model %q, network %q, shared %v; want all unset",
+			p.Model(), p.Network(), p.SharedInstructions())
+	}
+}
+
+func TestNewProfileOptions(t *testing.T) {
+	p := NewProfile(WithModel("m"), WithNetwork(network.Host), WithSharedInstructions())
+	if got := p.Model(); got != "m" {
+		t.Errorf("Model() = %q, want m", got)
+	}
+	if got := p.Network(); got != network.Host {
+		t.Errorf("Network() = %v, want %v", got, network.Host)
+	}
+	if !p.SharedInstructions() {
+		t.Error("SharedInstructions() = false, want true")
 	}
 }

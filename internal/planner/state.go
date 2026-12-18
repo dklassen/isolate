@@ -125,11 +125,11 @@ func resolveProfile(ag *agent.Harness, name string) (profile, error) {
 // apply fills req's model and network from the profile where the command
 // line left them unset.
 func (prof profile) apply(req *RunRequest) {
-	if !req.Set.Model && prof.Model != "" {
-		req.Model = prof.Model
+	if !req.Set.Model && prof.Model() != "" {
+		req.Model = prof.Model()
 	}
-	if !req.Set.Network && prof.Network != (network.Mode{}) {
-		req.Network = prof.Network.String()
+	if !req.Set.Network && prof.Network() != (network.Mode{}) {
+		req.Network = prof.Network().String()
 	}
 }
 
@@ -164,7 +164,7 @@ func (p Planner) agentState(ag *agent.Harness, prof profile, absTarget realpath.
 	if err := recordFolder(absTarget); err != nil {
 		return "", err
 	}
-	if err := syncManaged(p.assets, profDir, prof.SharedInstructions, ag, dir); err != nil {
+	if err := syncManaged(p.assets, profDir, prof.SharedInstructions(), ag, dir); err != nil {
 		return "", fmt.Errorf("agent state: managed files into %s: %w", dir, err)
 	}
 	return dir, nil

@@ -22,7 +22,7 @@ var wantProfiles = map[string][]string{
 		"managed/agent/APPEND_SYSTEM.md",
 		"managed/agent/models.json",
 	},
-	// No APPEND_SYSTEM.md, and SharedInstructions off in its agent's
+	// No APPEND_SYSTEM.md, and no WithSharedInstructions in its agent's
 	// Profiles: the ablated model never sees isolate's instructions.
 	"agents/pi/profiles/ablated": {
 		"initial/agent/settings.json",
