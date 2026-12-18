@@ -84,9 +84,10 @@ lock_egress() {
 }
 
 # install_egress_firewall locks egress to ISOLATE_EGRESS, which Mode.Apply
-# sets for any mode with a Firewall; unset means the mode has none.
+# sets for any mode with a Firewall; unset means the mode has none. Set
+# but empty denies all egress but loopback: a firewall that allows nothing.
 install_egress_firewall() {
-  if [ -n "${ISOLATE_EGRESS:-}" ]; then
+  if [ "${ISOLATE_EGRESS+set}" = set ]; then
     lock_egress "$ISOLATE_EGRESS"
   fi
 }

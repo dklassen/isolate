@@ -168,10 +168,11 @@ func (m Mode) Egress(host HostAddr) []Endpoint {
 // Apply puts spec in mode m, with any firewall allowing host's ports.
 func (m Mode) Apply(spec *container.Spec, host HostAddr) {
 	spec.Network = m.reach.network()
-	eps := m.Egress(host)
-	if eps == nil {
+	if m.firewall == nil {
 		return
 	}
+	// Sent even when empty: a Firewall that allows nothing denies everything.
+	eps := m.Egress(host)
 	entries := make([]string, len(eps))
 	for i, ep := range eps {
 		entries[i] = ep.String()

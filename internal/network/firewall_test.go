@@ -132,6 +132,11 @@ func TestFirewallScript(t *testing.T) {
 		egress: nil,
 		ipv6:   true,
 	}, {
+		name:      "set but empty: deny all but loopback",
+		egress:    new(""),
+		ipv6:      true,
+		wantCalls: lockdown(true),
+	}, {
 		name:      "one IPv4 endpoint",
 		egress:    new("tcp:h=10.0.0.1:11434"),
 		ipv6:      true,
@@ -199,7 +204,9 @@ func TestFirewallScript(t *testing.T) {
 // what firewall.sh installs.
 func TestFirewallInstallsWhatApplySends(t *testing.T) {
 	host := HostAddr{Alias: container.HostAlias, IP: container.HostAliasIP}
-	for _, mode := range Modes() {
+	// A firewall that allows nothing still denies everything.
+	denyAll := Mode{name: "deny-all", reach: HostOnly, firewall: &Firewall{}}
+	for _, mode := range append(Modes(), denyAll) {
 		t.Run(mode.String(), func(t *testing.T) {
 			var spec container.Spec
 			mode.Apply(&spec, host)
