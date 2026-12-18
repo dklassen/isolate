@@ -49,6 +49,9 @@ func (r *recordingRuntime) Run(_ context.Context, spec container.Spec) error {
 // installation required.
 func pipelinePlanner(t *testing.T) (pl planner.Planner, bin string) {
 	t.Helper()
+	// ollama runs log to isolate's data dir by default: keep it off the
+	// host's real one.
+	t.Setenv("XDG_DATA_HOME", t.TempDir())
 	binDir := t.TempDir()
 	bin = filepath.Join(binDir, "container")
 	// 0600 then chmod: gosec G306/G302 reject perms above 0600, but
@@ -184,9 +187,9 @@ func TestRunPipelineCanceledContextSurfacesCancellation(t *testing.T) {
 // The shipped binary's own embedded profiles create a working pi store, and
 // the banner says where it is.
 func TestRunPipelineCreatesStoreFromBundledProfiles(t *testing.T) {
+	pipelinePlanner(t) // only for the fake container CLI on PATH
 	dataHome := t.TempDir()
 	t.Setenv("XDG_DATA_HOME", dataHome)
-	pipelinePlanner(t) // only for the fake container CLI on PATH
 	var out bytes.Buffer
 	_, err := runPipeline(context.Background(), planner.New(bundledAssets()), planner.RunRequest{
 		Folder:  t.TempDir(),
@@ -213,9 +216,9 @@ func TestRunPipelineCreatesStoreFromBundledProfiles(t *testing.T) {
 // The checked-in ablated profile gets its own store with no memory file and
 // no isolate instructions.
 func TestRunPipelineAblatedProfileStore(t *testing.T) {
+	pipelinePlanner(t) // only for the fake container CLI on PATH
 	dataHome := t.TempDir()
 	t.Setenv("XDG_DATA_HOME", dataHome)
-	pipelinePlanner(t) // only for the fake container CLI on PATH
 	_, err := runPipeline(context.Background(), planner.New(bundledAssets()), planner.RunRequest{
 		Profile: "ablated",
 		Folder:  t.TempDir(),

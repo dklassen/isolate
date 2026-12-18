@@ -69,8 +69,8 @@ type RunRequest struct {
 
 	// FirewallLog is an existing host directory where each run gets its
 	// own <time>-<agent>-<suffix> subdirectory for firewall drop logs.
-	// Only --network ollama has a firewall, so it stays empty in other
-	// modes.
+	// "" means isolate's own data dir (<data>/isolate/firewall) for a run
+	// with a firewall (--network ollama), and no log otherwise.
 	FirewallLog string
 
 	// SecretsFiles are host key=value credential files passed to the
@@ -148,8 +148,8 @@ type Planned struct {
 	Network network.Mode
 	// AbsTarget is the resolved, symlink-resolved <folder>.
 	AbsTarget string
-	// RunLogDir is this run's firewall log directory, or "" when
-	// --firewall-log was not given.
+	// RunLogDir is this run's firewall log directory, or "" when the run
+	// has no firewall and --firewall-log was not given.
 	RunLogDir string
 	// StateDir is the folder's central config store mounted as the agent's
 	// config dir, or "" when the run used an explicit config or none.
@@ -199,11 +199,9 @@ func (p Planner) Plan(req RunRequest) (Planned, error) {
 		}
 		c.EnvFiles = append(c.EnvFiles, abs.String())
 	}
-	var fwParent realpath.Path
-	if req.FirewallLog != "" {
-		if fwParent, err = resolveFirewallLog(req.FirewallLog); err != nil {
-			return Planned{}, err
-		}
+	fwLog, err := planFirewallLog(req.FirewallLog, netMode)
+	if err != nil {
+		return Planned{}, err
 	}
 	containerBin, err := p.lookPath("container")
 	if err != nil {
@@ -217,11 +215,11 @@ func (p Planner) Plan(req RunRequest) (Planned, error) {
 		return Planned{}, err
 	}
 	c.Mounts = append(c.Mounts, mounts...)
-	var runLogDir realpath.Path
-	if !fwParent.IsZero() {
-		if runLogDir, err = newRunLogDir(fwParent, ag.Name, p.now()); err != nil {
-			return Planned{}, err
-		}
+	runLogDir, err := fwLog.newRunDir(ag.Name, p.now())
+	if err != nil {
+		return Planned{}, err
+	}
+	if !runLogDir.IsZero() {
 		c.Mounts = append(c.Mounts, bind(runLogDir, network.FirewallLogDir))
 	}
 
@@ -397,10 +395,53 @@ func resolveSecretsFile(path string) (realpath.Path, error) {
 	return resolved, nil
 }
 
+// firewallLog is where a run's firewall log dir goes, settled while Plan only
+// checks and created once every check has passed. The zero value means the
+// run keeps no log.
+type firewallLog struct {
+	// explicit is an existing --firewall-log directory.
+	explicit realpath.Path
+	// fallback is isolate's own log dir, used when the run has a firewall
+	// and no --firewall-log; it may not exist yet.
+	fallback string
+}
+
+// planFirewallLog checks where the run's firewall log will go without
+// writing anything: flag, if given (for any network mode, as before the
+// default existed), else isolate's data dir for a run with a firewall, else
+// nowhere.
+func planFirewallLog(flag string, mode network.Mode) (firewallLog, error) {
+	switch {
+	case flag != "":
+		explicit, err := resolveFirewallLog(flag)
+		return firewallLog{explicit: explicit}, err
+	case mode.HasFirewall():
+		fallback, err := defaultFirewallLog()
+		return firewallLog{fallback: fallback}, err
+	}
+	return firewallLog{}, nil
+}
+
+// newRunDir creates this run's own log dir, and the default parent if that
+// is the one in use. It returns the zero Path when the run keeps no log.
+func (f firewallLog) newRunDir(ag string, now time.Time) (realpath.Path, error) {
+	parent := f.explicit
+	if f.fallback != "" {
+		var err error
+		if parent, err = createFirewallLog(f.fallback); err != nil {
+			return realpath.Path{}, err
+		}
+	}
+	if parent.IsZero() {
+		return realpath.Path{}, nil
+	}
+	return newRunLogDir(parent, ag, now)
+}
+
 // resolveFirewallLog returns where an existing --firewall-log directory
 // really is. Unlike resolveHostPath, it does not refuse isolate's own state:
-// only a fresh per-run subdir of it is mounted, and dev run keeps the logs
-// under the data dir on purpose.
+// only a fresh per-run subdir of it is mounted, and the default log dir is
+// inside the data dir on purpose.
 func resolveFirewallLog(path string) (realpath.Path, error) {
 	resolved, err := realpath.Resolve(path)
 	if err != nil {
@@ -415,23 +456,54 @@ func resolveFirewallLog(path string) (realpath.Path, error) {
 	return resolved, nil
 }
 
-// newRunLogDir creates this run's own subdirectory of the --firewall-log
+// defaultFirewallLog is where runs with a firewall keep their logs when
+// --firewall-log is not given: beside the folders' stores in isolate's data
+// dir, which no run may mount. Only each run's own subdir of it is mounted.
+func defaultFirewallLog() (string, error) {
+	data, err := dataDir()
+	if err != nil {
+		return "", fmt.Errorf("firewall log: %w", err)
+	}
+	dir := filepath.Join(data, "firewall")
+	if err := checkMountHostPath(dir); err != nil {
+		return "", fmt.Errorf("firewall log: %w", err)
+	}
+	return dir, nil
+}
+
+// createFirewallLog creates the default firewall log dir, private like the
+// rest of isolate's data dir, and returns where it really is.
+func createFirewallLog(dir string) (realpath.Path, error) {
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return realpath.Path{}, fmt.Errorf("firewall log: %w", err)
+	}
+	resolved, err := realpath.Resolve(dir)
+	if err != nil {
+		return realpath.Path{}, fmt.Errorf("firewall log: %w", err)
+	}
+	if err := checkMountHostPath(resolved.String()); err != nil {
+		return realpath.Path{}, fmt.Errorf("firewall log: %w", err)
+	}
+	return resolved, nil
+}
+
+// newRunLogDir creates this run's own subdirectory of the firewall log
 // directory, so concurrent runs never share a file and each container sees
 // only its own log. Names sort by start time in UTC, like ulogd's
 // timestamps; the suffix separates runs started in the same second.
 func newRunLogDir(parent realpath.Path, ag string, now time.Time) (realpath.Path, error) {
 	suffix := make([]byte, 2)
 	if _, err := rand.Read(suffix); err != nil {
-		return realpath.Path{}, fmt.Errorf("--firewall-log: %w", err)
+		return realpath.Path{}, fmt.Errorf("firewall log: %w", err)
 	}
 	name := now.UTC().Format("20060102T150405Z") + "-" + ag + "-" + hex.EncodeToString(suffix)
 	dir := filepath.Join(parent.String(), name)
 	if err := os.Mkdir(dir, 0o750); err != nil {
-		return realpath.Path{}, fmt.Errorf("--firewall-log: %w", err)
+		return realpath.Path{}, fmt.Errorf("firewall log: %w", err)
 	}
 	resolved, err := realpath.Resolve(dir)
 	if err != nil {
-		return realpath.Path{}, fmt.Errorf("--firewall-log: %w", err)
+		return realpath.Path{}, fmt.Errorf("firewall log: %w", err)
 	}
 	return resolved, nil
 }

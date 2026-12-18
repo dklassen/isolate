@@ -73,14 +73,10 @@ commands:
     desc: "Run isolate with the pi agent (usage: dev run <folder> [isolate flags])"
     # No secrets file: offline, the agent can't use its tokens, only leak
     # them to the host services it can still reach. No --config: isolate
-    # mounts the folder's own config store (README "Agent state").
+    # mounts the folder's own config store (README "Agent state"). No
+    # --firewall-log: isolate keeps the log in its data dir by default.
     depends: [system:check, bin:check]
-    run: |
-      # A relative XDG_DATA_HOME is ignored, as by isolate (internal/planner dataDir).
-      case "${XDG_DATA_HOME:-}" in /*) data_home="$XDG_DATA_HOME" ;; *) data_home="$HOME/.local/share" ;; esac
-      firewall_log="$data_home/isolate/firewall"
-      mkdir -p "$firewall_log"
-      exec "./$ISOLATE_BIN" run --agent pi --firewall-log "$firewall_log" "$@"
+    run: exec "./$ISOLATE_BIN" run --agent pi "$@"
 
   run:claude:
     desc: "Run isolate with the Claude Code agent (usage: dev run:claude <folder> [isolate flags])"

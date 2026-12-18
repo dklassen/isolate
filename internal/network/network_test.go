@@ -66,3 +66,13 @@ func TestApplyOpenClearsANetworkAlreadySet(t *testing.T) {
 		t.Fatalf("Network = %q, want DefaultNetwork", spec.Network)
 	}
 }
+
+// Only ollama installs a firewall, so only it has drops to log.
+func TestHasFirewall(t *testing.T) {
+	for m := range modeNames {
+		mode := Mode(m)
+		if got, want := mode.HasFirewall(), mode == Ollama; got != want {
+			t.Errorf("%s.HasFirewall() = %v, want %v", mode, got, want)
+		}
+	}
+}

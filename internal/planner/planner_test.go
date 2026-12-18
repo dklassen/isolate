@@ -43,6 +43,11 @@ func TestPlan(t *testing.T) {
 	}
 	dataHome := t.TempDir()
 	t.Setenv("XDG_DATA_HOME", dataHome)
+	// Run log dirs are resolved; t.TempDir may sit behind a symlink (macOS).
+	resolvedData, err := filepath.EvalSymlinks(dataHome)
+	if err != nil {
+		t.Fatal(err)
+	}
 	claudeProjects := container.Mount{
 		Host:   filepath.Join(dataHome, "isolate", "projects", storeKey(resolvedFolder), "claude", "default", "projects"),
 		Target: claude.ProjectsDir,
@@ -96,16 +101,29 @@ func TestPlan(t *testing.T) {
 		req: planner.RunRequest{
 			Folder: folder, Agent: "pi", Network: network.Ollama.String(), Memory: "4g",
 		},
-		want: &container.Spec{
-			Image:       container.ImageRef,
-			HostAlias:   container.HostAlias,
-			HostAliasIP: container.HostAliasIP,
-			Network:     network.HostOnlyNetwork,
-			Caps:        []string{"NET_ADMIN"},
-			Env:         []string{ollamaEgress},
-			Mounts:      []container.Mount{{Host: resolvedFolder, Target: "/workspace"}},
-			Memory:      "4g",
-			Command:     []string{"pi"},
+		check: func(t *testing.T, _ planner.RunRequest, c container.Spec) {
+			t.Helper()
+			// The firewall log goes to a fresh, randomly named dir in the
+			// data dir, so it is checked apart from the rest of the spec.
+			fwMount := c.Mounts[len(c.Mounts)-1]
+			if fwMount.Target != network.FirewallLogDir || filepath.Dir(fwMount.Host) != filepath.Join(resolvedData, "isolate", "firewall") {
+				t.Fatalf("last mount = %+v, want a run dir in the default firewall log dir", fwMount)
+			}
+			c.Mounts = c.Mounts[:len(c.Mounts)-1]
+			want := container.Spec{
+				Image:       container.ImageRef,
+				HostAlias:   container.HostAlias,
+				HostAliasIP: container.HostAliasIP,
+				Network:     network.HostOnlyNetwork,
+				Caps:        []string{"NET_ADMIN"},
+				Env:         []string{ollamaEgress},
+				Mounts:      []container.Mount{{Host: resolvedFolder, Target: "/workspace"}},
+				Memory:      "4g",
+				Command:     []string{"pi"},
+			}
+			if !reflect.DeepEqual(c, want) {
+				t.Fatalf("spec =\n%+v\nwant\n%+v", c, want)
+			}
 		},
 	}, {
 		name: "claude mounts its config file",

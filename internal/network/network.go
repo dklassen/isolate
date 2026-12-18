@@ -59,6 +59,10 @@ func Parse(s string) (Mode, error) {
 	return 0, fmt.Errorf("%w %q (known: %s)", errUnknownMode, s, strings.Join(modeNames[:], ", "))
 }
 
+// HasFirewall reports whether m installs the in-container firewall, and so
+// has dropped packets to log.
+func (m Mode) HasFirewall() bool { return m == Ollama }
+
 // Apply puts spec in mode m.
 func (m Mode) Apply(spec *container.Spec) {
 	switch m {

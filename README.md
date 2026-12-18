@@ -55,14 +55,13 @@ isolate run <folder> [--profile <name>] [--agent pi|claude] [--model <model>]
 | `--config`       | Host dir mounted read-write as the agent's config dir (`~/.pi`, `~/.claude`); replaces the [agent state](#agent-state) store |
 | `--config-file`  | Host file mounted as claude's `.claude.json` (claude only; must exist)            |
 | `--sessions`     | Existing host dir mounted as pi's session history (pi only)                       |
-| `--firewall-log` | Existing host dir; each run logs the `ollama` firewall's drops to its own subdir  |
+| `--firewall-log` | Existing host dir for the firewall's drop logs, one subdir per run; default: isolate's data dir |
 | `--secrets-file` | `key=value` file passed via `container run --env-file`; repeatable                |
 | `--memory`       | VM memory limit, default `4g`; `--memory=` for none                               |
 
 The folder must already exist (isolate creates only the directories it owns); if it contains a
 `go.mod`, dependencies are downloaded first.
-`dev run` keeps firewall logs under `${XDG_DATA_HOME:-~/.local/share}/isolate/firewall` and
-passes no secrets. `run:claude` passes `${XDG_CONFIG_HOME:-~/.config}/isolate/secrets.env` if
+`dev run` passes no secrets. `run:claude` passes `${XDG_CONFIG_HOME:-~/.config}/isolate/secrets.env` if
 present (template: [secrets.env.example](assets/env/secrets.env.example)). A relative
 `XDG_DATA_HOME` or `XDG_CONFIG_HOME` is ignored, as the XDG spec requires, by isolate and `dev`
 alike: the defaults apply instead.
@@ -153,10 +152,13 @@ download`, `gh`, web-search extensions. Pass `--network open` to allow it; `dev 
 does, since Claude Code needs Anthropic's API.
 
 The firewall sends dropped packets (rate-limited to 10/s) through NFLOG to `ulogd`, not the kernel
-log, which writes them one JSON object per line to `/var/log/isolate/firewall.json`. Pass
-`--firewall-log <dir>` to keep the log after the run: each run creates its own
-`<dir>/<time>-<agent>-<suffix>/` (UTC start time, e.g. `20261103T141502Z-claude-7f3a`) and mounts
-only that, so concurrent runs never share a file and can't see each other's logs. ulogd's own
+log, which writes them one JSON object per line to `/var/log/isolate/firewall.json`. The log is
+kept after the run in `<dir>`: `${XDG_DATA_HOME:-~/.local/share}/isolate/firewall`, beside the
+[agent state](#agent-state) stores, or the existing dir given as `--firewall-log <dir>`. Each run
+creates its own `<dir>/<time>-<agent>-<suffix>/` (UTC start time, e.g.
+`20261103T141502Z-pi-7f3a`) and mounts only that, so concurrent runs never share a file and can't
+see each other's logs. Runs without a firewall (`host`, `open`) keep no log unless
+`--firewall-log` is given. ulogd's own
 errors go to `ulogd.log` beside `firewall.json`. If logging can't start, the run continues with a
 warning. To query every run at once, e.g. with DuckDB:
 
