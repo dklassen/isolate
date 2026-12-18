@@ -114,3 +114,20 @@ func TestDeclaredModes(t *testing.T) {
 		})
 	}
 }
+
+func TestDescribe(t *testing.T) {
+	tests := []struct {
+		mode Mode
+		want string
+	}{
+		{Open, "internet and host"},
+		{Host, "host only, no internet"},
+		{Ollama, "host only, no internet, firewalled to host tcp/11434"},
+		{Mode{reach: Internet, firewall: &Firewall{Allow: []HostPort{{TCP, 1}, {TCP, 2}}}}, "internet and host, firewalled to host tcp/1, tcp/2"},
+	}
+	for _, tt := range tests {
+		if got := tt.mode.Describe(); got != tt.want {
+			t.Errorf("%q.Describe() = %q, want %q", tt.mode, got, tt.want)
+		}
+	}
+}

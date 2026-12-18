@@ -48,6 +48,13 @@ func (r Reach) network() string {
 	return HostOnlyNetwork
 }
 
+func (r Reach) describe() string {
+	if r == Internet {
+		return "internet and host"
+	}
+	return "host only, no internet"
+}
+
 // Proto is a transport protocol the firewall can allow.
 type Proto string
 
@@ -116,6 +123,18 @@ func Modes() []Mode { return append([]Mode(nil), modes...) }
 
 // String returns the mode's name as the --network flag accepts it.
 func (m Mode) String() string { return m.name }
+
+// Describe says what m permits, for help text.
+func (m Mode) Describe() string {
+	if m.firewall == nil {
+		return m.reach.describe()
+	}
+	ports := make([]string, len(m.firewall.Allow))
+	for i, hp := range m.firewall.Allow {
+		ports[i] = string(hp.Proto) + "/" + strconv.Itoa(hp.Port)
+	}
+	return m.reach.describe() + ", firewalled to host " + strings.Join(ports, ", ")
+}
 
 // Parse returns the mode named s. An unknown name is an error listing the
 // known modes.

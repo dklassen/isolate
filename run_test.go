@@ -3,6 +3,7 @@ package main
 import (
 	"io"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/spf13/cobra"
@@ -140,5 +141,15 @@ func TestRunCmdRejectsInvalidArgs(t *testing.T) {
 				t.Fatalf("run %v: expected error, got nil", tt.args)
 			}
 		})
+	}
+}
+
+// --network's help comes from the modes, so a new mode documents itself.
+func TestNetworkHelpDescribesEveryMode(t *testing.T) {
+	usage := testRunFlags().fs.Lookup(flagNetwork).Usage
+	for _, m := range network.Modes() {
+		if want := m.String() + " (" + m.Describe() + ")"; !strings.Contains(usage, want) {
+			t.Errorf("--network help %q lacks %q", usage, want)
+		}
 	}
 }
