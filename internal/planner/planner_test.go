@@ -85,7 +85,7 @@ func TestPlan(t *testing.T) {
 	fixedNow := func() time.Time { return time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC) }
 	// 11434 is Ollama's port, which internal/network keeps unexported;
 	// pinning the literal here keeps the egress contract honest.
-	ollamaEgress := "ISOLATE_EGRESS=" + container.HostAlias + "=" + container.HostAliasIP + ":11434"
+	ollamaEgress := "ISOLATE_EGRESS=tcp:" + container.HostAlias + "=" + container.HostAliasIP + ":11434"
 
 	tests := []struct {
 		name     string

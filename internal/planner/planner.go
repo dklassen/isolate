@@ -174,10 +174,11 @@ func (p Planner) Plan(req RunRequest) (Planned, error) {
 		return Planned{}, err
 	}
 
+	host := network.HostAddr{Alias: container.HostAlias, IP: container.HostAliasIP}
 	c := container.Spec{
 		Image:       container.ImageRef,
-		HostAlias:   container.HostAlias,
-		HostAliasIP: container.HostAliasIP,
+		HostAlias:   host.Alias,
+		HostAliasIP: host.IP,
 		Mounts:      []container.Mount{bind(absTarget, "/workspace")},
 		Memory:      req.Memory,
 		TTY:         req.TTY,
@@ -187,7 +188,7 @@ func (p Planner) Plan(req RunRequest) (Planned, error) {
 	if err != nil {
 		return Planned{}, fmt.Errorf("%w", err)
 	}
-	netMode.Apply(&c)
+	netMode.Apply(&c, host)
 
 	// Everything that only checks runs before anything that writes (the
 	// store, the firewall run dir), so a failed plan leaves no state behind:

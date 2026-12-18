@@ -144,8 +144,10 @@ are flags only: a profile never names host paths.
 | `host`   | Any port on the host; no internet (`--internal` host-only network)              |
 | `open`   | Internet and host (container's default network)                                 |
 
-`ollama` and `host` use the host-only network that `dev up` creates. In `ollama`
-mode, the entrypoint installs an iptables egress allowlist as root, then starts the agent as the
+`ollama` and `host` use the host-only network that `dev up` creates. A mode with a firewall
+(`ollama`) declares its egress allowlist in `internal/network`; isolate passes it to the container
+as `ISOLATE_EGRESS`, and the entrypoint installs it with iptables as root, denying everything else,
+then starts the agent as the
 unprivileged `agent` user (see [Agent user](#agent-user)), so it can't lift it. If the firewall
 can't be installed, the run stops. Nothing that needs the internet works in this mode: `go mod
 download`, `gh`, web-search extensions. Pass `--network open` to allow it; `dev run:claude`

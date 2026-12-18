@@ -9,25 +9,43 @@ log_dropped() {
   fi
 }
 
-# lock_egress host=ip:port allows outbound traffic to that one address only.
-# Any failure aborts the run rather than starting unrestricted.
-lock_egress() {
+bad_entry() {
+  echo "entrypoint.sh: error: egress entry '$1' is not tcp:host=ip:port; refusing to start without the egress firewall" >&2
+  exit 1
+}
+
+# allow_endpoint proto:host=ip:port adds one ACCEPT rule and pins host to ip
+# in /etc/hosts (host-only networks have no DNS). It knows the wire format
+# internal/network Endpoint.String writes, nothing about modes.
+allow_endpoint() {
   case "$1" in
-  ?*=?*:?*) ;;
-  *)
-    echo "entrypoint.sh: error: ISOLATE_EGRESS=$1 is not host=ip:port; refusing to start without the egress firewall" >&2
-    exit 1
-    ;;
+  tcp:?*=?*:?*) ;;
+  *) bad_entry "$1" ;;
   esac
-  egress_host="${1%%=*}"
-  egress_addr="${1#*=}"
-  egress_ip="${egress_addr%:*}"
-  egress_port="${egress_addr##*:}"
+  proto="${1%%:*}"
+  rest="${1#*:}"
+  host="${rest%%=*}"
+  addr="${rest#*=}"
+  ip="${addr%:*}"
+  port="${addr##*:}"
+  case "$port" in
+  '' | *[!0-9]*) bad_entry "$1" ;;
+  esac
+  case "$ip" in
+  *:*) tables=ip6tables ;;
+  *) tables=iptables ;;
+  esac
 
-  # Host-only networks have no working DNS, so the IP is passed in rather
-  # than resolved, and pinned for the agent.
-  echo "$egress_ip $egress_host" >>/etc/hosts
+  echo "$ip $host" >>/etc/hosts
+  "$tables" -A OUTPUT -p "$proto" -d "$ip" --dport "$port" -j ACCEPT
+  echo "entrypoint.sh: egress allowed to $host ($ip) $proto/$port"
+}
 
+# lock_egress denies all outbound traffic except the space-separated
+# entries in $1. Which entries is decided in Go (Mode.Apply); this is only
+# the mechanism. Any failure aborts the run rather than starting
+# unrestricted.
+lock_egress() {
   # Dropped packets go to ulogd (assets/ulogd.conf) rather than the kernel
   # log, so they land in its firewall.json and nowhere else. Logging is
   # best-effort: without it the firewall still holds.
@@ -39,16 +57,25 @@ lock_egress() {
 
   iptables -F OUTPUT
   iptables -A OUTPUT -o lo -j ACCEPT
-  iptables -A OUTPUT -p tcp -d "$egress_ip" --dport "$egress_port" -j ACCEPT
-  log_dropped iptables
-  iptables -P OUTPUT DROP
+  has_ip6=false
   if [ -e /proc/net/if_inet6 ]; then
+    has_ip6=true
     ip6tables -F OUTPUT
     ip6tables -A OUTPUT -o lo -j ACCEPT
+  fi
+
+  set -f # split entries on spaces; never glob them
+  for entry in $1; do
+    allow_endpoint "$entry"
+  done
+  set +f
+
+  log_dropped iptables
+  iptables -P OUTPUT DROP
+  if $has_ip6; then
     log_dropped ip6tables
     ip6tables -P OUTPUT DROP
   fi
-  echo "entrypoint.sh: network locked to $egress_host ($egress_ip):$egress_port"
 }
 
 agent="${1:?usage: entrypoint.sh <agent> [args...]}"
@@ -59,7 +86,8 @@ shift
 # firewall or /etc/hosts, or regain root through a setuid binary.
 as_agent="setpriv --reuid=agent --regid=agent --init-groups --inh-caps=-all --bounding-set=-all --no-new-privs --"
 
-# ISOLATE_EGRESS is set by --network ollama (internal/network/network.go).
+# ISOLATE_EGRESS is set by internal/network Mode.Apply for any mode with a
+# Firewall; unset means the mode has none.
 if [ -n "${ISOLATE_EGRESS:-}" ]; then
   lock_egress "$ISOLATE_EGRESS"
 fi
