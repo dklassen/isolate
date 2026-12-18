@@ -1,18 +1,20 @@
-# The build context is assets/ (see images:build in dev.yaml), which
-# may still hold retired host config directories -- including claude's
-# OAuth session (agents/claude/config/home/.credentials.json) -- and real
-# secrets (env/secrets.env). The Containerfile never COPYs them, but
-# without this they'd still be sent to the builder with every build.
+# Backstop for the build context (assets/, see images:build in dev.yaml).
+# Agent config and secrets live outside the repo (README), but an old
+# checkout may still hold agent config dirs with a login or real secrets
+# under env/. The Containerfile never COPYs them; this keeps them from being
+# sent to the builder at all.
 #
-# Each agent's config/ is listed by name rather than as agents/*/config/:
-# a new agent's config directory must be added here.
+# Keep in step with the backstops in /.gitignore: every pattern there has its
+# counterpart here (paths here are relative to assets/). The named entries
+# repeat what the globs cover, in case the builder's matcher reads them
+# differently from git.
 #
 # Named .dockerignore, not .containerignore: that's the file Apple's
 # `container build` reads. Deliberately a plain denylist with no `!`
 # re-includes, which it resolves differently from Docker (apple/container#1800).
+agents/*/config*/
 agents/claude/config/
-# pi's retired live config dirs, which a local checkout may still hold.
 agents/pi/config/
 agents/pi/config-ablated/
-profiles/
+**/*.env
 env/

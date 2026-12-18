@@ -3,25 +3,3 @@
 .dev/
 /docs
 
-# pi's retired live config dirs. pi's state now lives in a per-folder store
-# outside the repo (README "Agent state"), but a local copy of these may still
-# hold sessions and an auth.json with API keys or OAuth tokens: ignore them
-# wholesale so none of it can be committed.
-/assets/agents/pi/config*/
-
-# claude's retired live config dir, the --config/--config-file pair dev
-# run:claude used to mount. claude's state now lives in a per-folder store too,
-# but a local copy of this may still hold a login (.credentials.json), session
-# history and account-identifying data (userID, machineID in claude.json):
-# ignore it wholesale so none of it can be committed.
-/assets/agents/claude/config/
-
-# Real secrets (GH_TOKEN, ...) passed into the container via --secrets-file
-# (see run.go). The canonical location is
-# assets/env/secrets.env, but this is deliberately matched by shape rather
-# than by exact path: earlier layouts kept it at assets/claude/.env, and a
-# path-specific rule silently stops protecting a real key the moment the
-# file moves. Anything *.env anywhere under assets/ is a secret; only the
-# checked-in *.env.example templates are tracked.
-/assets/**/*.env
-!/assets/**/*.env.example
