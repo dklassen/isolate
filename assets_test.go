@@ -8,55 +8,46 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/dklassen/isolate/internal/agent"
 )
 
-// wantTemplates is every bundled template and its exact file list: a
+// wantProfiles is every bundled profile and its exact file list: a
 // positive list, so credentials (pi's auth.json, claude's .credentials.json),
 // runtime state, or a models.json among the initial files can't slip in
 // unnoticed.
-var wantTemplates = map[string][]string{
-	// shared-instructions: runs get assets/shared/AGENTS.md as the agent's
-	// instructions file (pi's agent/AGENTS.md, claude's CLAUDE.md).
-	"agents/pi/templates/default": {
+var wantProfiles = map[string][]string{
+	"agents/pi/profiles/default": {
 		"initial/agent/settings.json",
 		"managed/agent/APPEND_SYSTEM.md",
 		"managed/agent/models.json",
-		"shared-instructions",
 	},
-	// No shared-instructions or APPEND_SYSTEM.md: the ablated model never
-	// sees isolate's instructions.
-	"agents/pi/templates/ablated": {
+	// No APPEND_SYSTEM.md, and no WithSharedInstructions in its agent's
+	// Profiles: the ablated model never sees isolate's instructions.
+	"agents/pi/profiles/ablated": {
 		"initial/agent/settings.json",
 		"managed/agent/models.json",
 	},
 	// No .credentials.json or .claude.json: each folder logs in once and
 	// claude writes both itself. A shipped copy would share one login, and
 	// one account's IDs, across every folder.
-	"agents/claude/templates/default": {
+	"agents/claude/profiles/default": {
 		"initial/settings.json",
-		"shared-instructions",
 	},
 }
 
-// bundledAssets is the embedded tree, so the tests pin what ships in the
-// binary, not just what is on disk.
-func bundledAssets(t *testing.T) iofs.FS {
-	t.Helper()
-	return bundledTemplates()
-}
-
-func TestTemplatesHoldExactlyTheirFiles(t *testing.T) {
-	assets := bundledAssets(t)
-	templates, err := iofs.Glob(assets, "agents/*/templates/*")
+func TestProfilesHoldExactlyTheirFiles(t *testing.T) {
+	assets := bundledAssets()
+	profiles, err := iofs.Glob(assets, "agents/*/profiles/*")
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, tmpl := range templates {
-		if _, ok := wantTemplates[tmpl]; !ok {
-			t.Errorf("%s is not in wantTemplates; list its files there", tmpl)
+	for _, tmpl := range profiles {
+		if _, ok := wantProfiles[tmpl]; !ok {
+			t.Errorf("%s is not in wantProfiles; list its files there", tmpl)
 		}
 	}
-	for tmpl, want := range wantTemplates {
+	for tmpl, want := range wantProfiles {
 		got := filesUnder(t, assets, tmpl)
 		if !slices.Equal(got, want) {
 			t.Errorf("%s holds %q, want %q", tmpl, got, want)
@@ -64,12 +55,12 @@ func TestTemplatesHoldExactlyTheirFiles(t *testing.T) {
 	}
 }
 
-func TestTemplateSettingsDeclareNoPackages(t *testing.T) {
-	assets := bundledAssets(t)
-	for tmpl := range wantTemplates {
+func TestProfileSettingsDeclareNoPackages(t *testing.T) {
+	assets := bundledAssets()
+	for tmpl := range wantProfiles {
 		data, err := iofs.ReadFile(assets, path.Join(tmpl, "initial/agent/settings.json"))
 		if errors.Is(err, iofs.ErrNotExist) {
-			continue // not every template has initial settings
+			continue // not every profile has initial settings
 		}
 		if err != nil {
 			t.Fatal(err)
@@ -105,4 +96,33 @@ func filesUnder(t *testing.T, fsys iofs.FS, root string) []string {
 	}
 	slices.Sort(files)
 	return files
+}
+
+// Every profile dir has an entry in its agent's Profiles (internal/agent),
+// where its settings live, and every entry has a dir of files.
+func TestProfileDirsMatchAgentRegistry(t *testing.T) {
+	assets := bundledAssets()
+	dirs, err := iofs.Glob(assets, "agents/*/profiles/*")
+	if err != nil {
+		t.Fatal(err)
+	}
+	agentDirs, err := iofs.Glob(assets, "agents/*")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var registered []string
+	for _, dir := range agentDirs {
+		ag, err := agent.Lookup(path.Base(dir))
+		if err != nil {
+			t.Fatal(err)
+		}
+		for name := range ag.Profiles {
+			registered = append(registered, path.Join(dir, "profiles", name))
+		}
+	}
+	slices.Sort(dirs)
+	slices.Sort(registered)
+	if !slices.Equal(dirs, registered) {
+		t.Errorf("profile dirs %q, but the agent registry lists %q", dirs, registered)
+	}
 }

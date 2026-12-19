@@ -1,8 +1,10 @@
 package main
 
 import (
+	"bytes"
 	"io"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/spf13/cobra"
@@ -140,5 +142,28 @@ func TestRunCmdRejectsInvalidArgs(t *testing.T) {
 				t.Fatalf("run %v: expected error, got nil", tt.args)
 			}
 		})
+	}
+}
+
+// `isolate run --help` names every network mode with what it permits, and
+// the default, from the modes themselves, so a new mode documents itself.
+func TestRunHelpDescribesEveryNetworkMode(t *testing.T) {
+	cmd := newRunCmd()
+	var out bytes.Buffer
+	cmd.SetOut(&out)
+	cmd.SetArgs([]string{"--help"})
+	if err := cmd.Execute(); err != nil {
+		t.Fatal(err)
+	}
+	help := out.String()
+	for _, m := range network.Modes() {
+		for _, want := range []string{m.String(), m.Describe()} {
+			if !strings.Contains(help, want) {
+				t.Errorf("run --help lacks %q", want)
+			}
+		}
+	}
+	if want := `(default "` + network.Ollama.String() + `")`; !strings.Contains(help, want) {
+		t.Errorf("run --help lacks %s", want)
 	}
 }
