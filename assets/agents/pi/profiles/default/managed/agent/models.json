@@ -6,6 +6,7 @@
       "apiKey": "blah",
       "models": [
         { "id": "llama3.1:8b" },
+        { "id": "muse-glimmer-1.5:latest" },
         { "id": "qwen3-coder:30b" },
         { "id": "qwen3.5:latest" },
         { "id": "qwen3.8:latest" },
