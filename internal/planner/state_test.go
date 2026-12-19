@@ -27,7 +27,6 @@ func stateAssets() fstest.MapFS {
 		"agents/pi/profiles/default/initial/agent/notes.md":         {Data: []byte("# memory\n")},
 		"agents/pi/profiles/default/initial/agent/settings.json":    {Data: []byte("{}")},
 		"agents/pi/profiles/default/managed/agent/APPEND_SYSTEM.md": {Data: []byte("shipped\n")},
-		"agents/pi/profiles/default/managed/agent/models.json":      {Data: []byte("{}")},
 		"shared/skills/grill-me/SKILL.md":                           {Data: []byte("grill\n")},
 	}
 }
@@ -68,7 +67,7 @@ func planWith(t *testing.T, profiles iofs.FS, req planner.RunRequest) (planner.P
 	if req.Network == "" {
 		req.Network = "open"
 	}
-	return planner.NewForTest(okLookPath, nil, profiles).Plan(req) //nolint:wrapcheck // test helper
+	return planner.NewForTest(okLookPath, nil, profiles, trustedServer(t)).Plan(t.Context(), req) //nolint:wrapcheck // test helper
 }
 
 func mustPlan(t *testing.T, profiles iofs.FS, req planner.RunRequest) planner.Planned {
@@ -124,7 +123,6 @@ func TestPlanCreatesCentralStore(t *testing.T) {
 		"agent/notes.md":                 "# memory\n",
 		"agent/settings.json":            "{}",
 		"agent/APPEND_SYSTEM.md":         "shipped\n",
-		"agent/models.json":              "{}",
 		"agent/skills/grill-me/SKILL.md": "grill\n",
 	} {
 		if got := readFile(t, filepath.Join(pl.StateDir, file)); got != want {
@@ -356,12 +354,13 @@ func TestPlanManagedRepairsWhatTheAgentChanged(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			_, folder := stateEnv(t)
 			store := mustPlan(t, stateAssets(), planner.RunRequest{Folder: folder}).StateDir
+			models := readFile(t, filepath.Join(store, "agent", "models.json"))
 			damage(t, store)
 
 			mustPlan(t, stateAssets(), planner.RunRequest{Folder: folder})
 
 			for file, want := range map[string]string{
-				"agent/models.json":              "{}",
+				"agent/models.json":              models,
 				"agent/APPEND_SYSTEM.md":         "shipped\n",
 				"agent/skills/grill-me/SKILL.md": "grill\n",
 			} {
@@ -630,7 +629,7 @@ func TestPlanFailingChecksCreateNoState(t *testing.T) {
 				lookPath = func(string) (string, error) { return "", iofs.ErrNotExist }
 			}
 			req.Agent, req.Network = "pi", "ollama"
-			if _, err := planner.NewForTest(lookPath, nil, stateAssets()).Plan(req); err == nil {
+			if _, err := planner.NewForTest(lookPath, nil, stateAssets(), trustedServer(t)).Plan(t.Context(), req); err == nil {
 				t.Fatal("Plan succeeded, want the check to fail")
 			}
 			if _, err := os.Stat(filepath.Join(dataHome, "isolate", "projects")); !errors.Is(err, iofs.ErrNotExist) {

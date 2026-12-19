@@ -12,7 +12,9 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/dklassen/isolate/internal/agent"
 	"github.com/dklassen/isolate/internal/container"
+	"github.com/dklassen/isolate/internal/ollama"
 	"github.com/dklassen/isolate/internal/planner"
 )
 
@@ -64,7 +66,35 @@ func pipelinePlanner(t *testing.T) (pl planner.Planner, bin string) {
 		t.Fatalf("chmod fake container: %v", err)
 	}
 	t.Setenv("PATH", binDir)
-	return planner.New(nil), bin
+	return planner.New(nil, allowedServer(t)), bin
+}
+
+// fakeOllama is an Ollama server holding a fixed set of models.
+type fakeOllama []ollama.Model
+
+func (f fakeOllama) Models(context.Context) ([]ollama.Model, error) { return f, nil }
+
+// allowedServer is an Ollama server holding every model pi's profiles
+// allow, under the digests they pin.
+func allowedServer(t *testing.T) fakeOllama {
+	t.Helper()
+	pi, err := agent.Lookup("pi")
+	if err != nil {
+		t.Fatal(err)
+	}
+	digests := map[string]string{}
+	for _, prof := range pi.Profiles {
+		for _, r := range prof.Models() {
+			if d, ok := digests[r.Name()]; !ok || d == "" {
+				digests[r.Name()] = r.Digest()
+			}
+		}
+	}
+	var models fakeOllama
+	for name, digest := range digests {
+		models = append(models, ollama.Model{Name: name, Digest: digest})
+	}
+	return models
 }
 
 func TestRunPipelineChecksThenRuns(t *testing.T) {
@@ -94,7 +124,7 @@ func TestRunPipelineChecksThenRuns(t *testing.T) {
 	if !reflect.DeepEqual(rt.checked[0], rt.ran[0]) {
 		t.Fatal("Run spec != Check spec")
 	}
-	for _, want := range []string{"--- Container Sandbox Active ---", "Isolating to:", "Network: ollama"} {
+	for _, want := range []string{"--- Container Sandbox Active ---", "Isolating to:", "Network: ollama", "Models: 3\n"} {
 		if !strings.Contains(out.String(), want) {
 			t.Fatalf("banner missing %q; got %q", want, out.String())
 		}
@@ -149,6 +179,27 @@ func TestRunPipelineRunErrorSurfaced(t *testing.T) {
 }
 
 // TestRunPipelineCanceledContextSurfacesCancellation locks in that a canceled
+// The agent's own exit status is isolate's: a container that exits non-zero
+// is not an isolate error.
+func TestRunPipelinePassesThroughExitCode(t *testing.T) {
+	runErr := exec.CommandContext(context.Background(), "sh", "-c", "exit 7").Run()
+	if _, ok := errors.AsType[*exec.ExitError](runErr); !ok {
+		t.Fatalf("setup: runErr = %v, want *exec.ExitError", runErr)
+	}
+	pl, _ := pipelinePlanner(t)
+	code, err := runPipeline(context.Background(), pl, planner.RunRequest{
+		Folder:  t.TempDir(),
+		Agent:   "pi",
+		Network: "ollama",
+	}, func(string) container.Runtime { return &recordingRuntime{runErr: runErr} }, io.Discard)
+	if err != nil {
+		t.Fatalf("runPipeline: %v", err)
+	}
+	if code != 7 {
+		t.Fatalf("exit code = %d, want 7", code)
+	}
+}
+
 // ctx beats the *exec.ExitError mapping: exec.CommandContext reports a killed
 // container as an *exec.ExitError, which must not surface as the killed
 // process's exit status.
@@ -191,7 +242,7 @@ func TestRunPipelineCreatesStoreFromBundledProfiles(t *testing.T) {
 	dataHome := t.TempDir()
 	t.Setenv("XDG_DATA_HOME", dataHome)
 	var out bytes.Buffer
-	_, err := runPipeline(context.Background(), planner.New(bundledAssets()), planner.RunRequest{
+	_, err := runPipeline(context.Background(), planner.New(bundledAssets(), allowedServer(t)), planner.RunRequest{
 		Folder:  t.TempDir(),
 		Agent:   "pi",
 		Network: "ollama",
@@ -219,7 +270,7 @@ func TestRunPipelineAblatedProfileStore(t *testing.T) {
 	pipelinePlanner(t) // only for the fake container CLI on PATH
 	dataHome := t.TempDir()
 	t.Setenv("XDG_DATA_HOME", dataHome)
-	_, err := runPipeline(context.Background(), planner.New(bundledAssets()), planner.RunRequest{
+	_, err := runPipeline(context.Background(), planner.New(bundledAssets(), allowedServer(t)), planner.RunRequest{
 		Profile: "ablated",
 		Folder:  t.TempDir(),
 		Agent:   "pi",

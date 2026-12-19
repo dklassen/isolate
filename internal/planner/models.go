@@ -1,0 +1,86 @@
+package planner
+
+import (
+	"context"
+	"fmt"
+	"os"
+	"path/filepath"
+
+	"github.com/dklassen/isolate/internal/agent"
+	"github.com/dklassen/isolate/internal/container"
+	"github.com/dklassen/isolate/internal/ollama"
+)
+
+// runModels is what model resolution makes of this run: the --model to pass,
+// the models it may use and the catalog file telling the agent so. A profile
+// that skips resolution has only model, as given.
+type runModels struct {
+	// model is the agent's --model, or "" to pass none.
+	model string
+	// names are the allowed models the server has, in allowlist order.
+	names []string
+	// file is the catalog's path inside the agent's config dir.
+	file string
+	// data is the catalog to write there.
+	data []byte
+}
+
+// resolveModels settles the run's model, model being --model as given ("" for
+// none): the profile's marked default unless --model names another. It
+// checks that model against the profile's allowlist and
+// the Ollama server, and renders the agent's catalog of the allowed models
+// the server has. It only reads: nothing is written until every check of
+// the run has passed. A profile that resolves models needs an agent with a
+// Models catalog.
+func (p Planner) resolveModels(ctx context.Context, ag *agent.Harness, prof profile, model string) (runModels, error) {
+	if !prof.ResolvesModels() {
+		return runModels{model: model}, nil
+	}
+	rules := prof.Models()
+	installed, err := p.catalog.Models(ctx)
+	if err != nil {
+		return runModels{}, fmt.Errorf("--profile %q: %w", prof.name, err)
+	}
+	run := prof.DefaultModel()
+	if model != "" {
+		run = ag.Models.Name(model)
+	}
+	res, err := ollama.Resolve(installed, rules, run)
+	if err != nil {
+		return runModels{}, fmt.Errorf("--model: %w (profile %q)", err, prof.name)
+	}
+	data, err := ag.Models.Render(ollama.Endpoint(container.HostAlias), res.Allowed)
+	if err != nil {
+		return runModels{}, fmt.Errorf("models: %w", err)
+	}
+	file, err := filepath.Rel(ag.ConfigDir, ag.Models.File())
+	if err != nil {
+		return runModels{}, fmt.Errorf("models: %w", err)
+	}
+	names := make([]string, len(res.Allowed))
+	for i, m := range res.Allowed {
+		names[i] = m.Name
+	}
+	return runModels{model: ag.Models.Ref(res.Run.Name), names: names, file: file, data: data}, nil
+}
+
+// write puts the catalog into the store at stateDir, replacing whatever is
+// there; with no catalog, or no store, there is nothing to write. Like every store write it goes through an os.Root: the agent may
+// have left a link where the file belongs.
+func (m runModels) write(stateDir string) error {
+	if m.file == "" || stateDir == "" {
+		return nil
+	}
+	root, err := os.OpenRoot(stateDir)
+	if err != nil {
+		return fmt.Errorf("models: %w", err)
+	}
+	defer root.Close()
+	if err := ensureAncestors(root, m.file); err != nil {
+		return fmt.Errorf("models: %w", err)
+	}
+	if err := replaceFile(root, m.file, m.data); err != nil {
+		return fmt.Errorf("models: %w", err)
+	}
+	return nil
+}

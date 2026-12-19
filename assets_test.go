@@ -14,19 +14,17 @@ import (
 
 // wantProfiles is every bundled profile and its exact file list: a
 // positive list, so credentials (pi's auth.json, claude's .credentials.json),
-// runtime state, or a models.json among the initial files can't slip in
-// unnoticed.
+// runtime state, or a static models.json can't slip in unnoticed: pi's
+// models.json is written each run from the profile's model allowlist.
 var wantProfiles = map[string][]string{
 	"agents/pi/profiles/default": {
 		"initial/agent/settings.json",
 		"managed/agent/APPEND_SYSTEM.md",
-		"managed/agent/models.json",
 	},
 	// No APPEND_SYSTEM.md, and no WithSharedInstructions in its agent's
 	// Profiles: the ablated model never sees isolate's instructions.
 	"agents/pi/profiles/ablated": {
 		"initial/agent/settings.json",
-		"managed/agent/models.json",
 	},
 	// No .credentials.json or .claude.json: each folder logs in once and
 	// claude writes both itself. A shipped copy would share one login, and

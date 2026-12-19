@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"github.com/dklassen/isolate/internal/network"
+	"github.com/dklassen/isolate/internal/ollama"
 )
 
 var errUnknownAgent = errors.New("unknown agent")
@@ -43,6 +44,9 @@ type Harness struct {
 	// agent reads user-level instructions; a profile WithSharedInstructions
 	// gets assets/shared/AGENTS.md written there. "" if the agent has none.
 	InstructionsFile string
+	// Models is how the agent is told which Ollama models it may run, or nil
+	// if it cannot be: a profile needs one unless it skips model resolution.
+	Models ModelCatalog
 	// Profiles are the ways to run the agent, by name (--profile; "default"
 	// when none is named). Each profile has its own store per folder, built
 	// from the files in assets/agents/<Name>/profiles/<name>/.
@@ -53,7 +57,9 @@ type Harness struct {
 // its stores are built from, in assets/. Command-line flags override the
 // run settings. Build one with NewProfile.
 type Profile struct {
-	model              string
+	models             []ollama.Rule
+	defaultModel       ollama.Rule
+	skipModels         bool
 	network            network.Mode
 	sharedInstructions bool
 }
@@ -61,9 +67,9 @@ type Profile struct {
 // ProfileOption sets one of a Profile's run settings.
 type ProfileOption func(*Profile)
 
-// NewProfile returns a profile with opts applied. With none, it leaves the
-// agent's own model and the --network default, and writes no isolate
-// instructions.
+// NewProfile returns a profile with opts applied. With none, it keeps the
+// --network default, writes no isolate instructions, and resolves models with
+// an empty allowlist, so it runs none.
 func NewProfile(opts ...ProfileOption) Profile {
 	var p Profile
 	for _, opt := range opts {
@@ -72,9 +78,57 @@ func NewProfile(opts ...ProfileOption) Profile {
 	return p
 }
 
-// WithModel passes model to the agent as --model unless --model is given.
-func WithModel(model string) ProfileOption {
-	return func(p *Profile) { p.model = model }
+// ModelRule is one entry of WithModels: an ollama.Rule, or one marked as the
+// profile's default with Default.
+type ModelRule interface {
+	Name() string
+	Digest() string
+}
+
+// DefaultModel is a rule marked as the model a profile starts with. Being the
+// default is the profile's choice, not the model's, so the mark lives here and
+// not on ollama.Rule.
+type DefaultModel struct{ ollama.Rule }
+
+// Default marks rule as the model the profile starts with unless --model is
+// given.
+func Default(rule ollama.Rule) DefaultModel { return DefaultModel{rule} }
+
+// WithModels lets the profile run only the Ollama models rules allow, and
+// starts it with the one marked Default unless --model is given. isolate
+// lists the allowed models the server has for the agent, and refuses to start
+// a model that is not one of them. Pin a trusted profile's models with
+// ollama.Pinned. It panics unless exactly one rule is marked Default: the
+// registry is built at init, so a bad profile fails every run and test.
+func WithModels(rules ...ModelRule) ProfileOption {
+	allowed := make([]ollama.Rule, len(rules))
+	var defaults []ollama.Rule
+	for i, r := range rules {
+		switch r := r.(type) {
+		case DefaultModel:
+			allowed[i] = r.Rule
+			defaults = append(defaults, r.Rule)
+		case ollama.Rule:
+			allowed[i] = r
+		default:
+			panic(fmt.Sprintf("WithModels: %T is neither an ollama.Rule nor a Default", r))
+		}
+	}
+	if len(defaults) != 1 {
+		panic(fmt.Sprintf("WithModels: want exactly one rule marked Default, got %d", len(defaults)))
+	}
+	return func(p *Profile) {
+		p.models = allowed
+		p.defaultModel = defaults[0]
+	}
+}
+
+// WithoutModelResolution skips model resolution for the profile: isolate does
+// not ask Ollama, check the run's model, or write the agent a catalog, and
+// --model passes through as given. For agents whose models are not Ollama's.
+// Without it (or WithModels) a profile resolves models and allows none.
+func WithoutModelResolution() ProfileOption {
+	return func(p *Profile) { p.skipModels = true }
 }
 
 // WithNetwork runs in mode unless --network is given.
@@ -88,9 +142,16 @@ func WithSharedInstructions() ProfileOption {
 	return func(p *Profile) { p.sharedInstructions = true }
 }
 
-// Model is passed to the agent as --model unless --model is given; ""
-// leaves the agent's own default.
-func (p Profile) Model() string { return p.model }
+// DefaultModel is the Ollama model the run starts with unless --model is
+// given; "" when the profile lists none.
+func (p Profile) DefaultModel() string { return p.defaultModel.Name() }
+
+// Models is the profile's model allowlist; empty allows none.
+func (p Profile) Models() []ollama.Rule { return p.models }
+
+// ResolvesModels reports whether isolate resolves the profile's models before
+// a run; false only WithoutModelResolution.
+func (p Profile) ResolvesModels() bool { return !p.skipModels }
 
 // Network is the network mode unless --network is given; the zero Mode
 // leaves the flag default.
@@ -111,11 +172,20 @@ var harnesses = map[string]*Harness{
 		SessionsDir:      agentHome + "/.pi/agent/sessions",
 		SkillsDir:        agentHome + "/.pi/agent/skills",
 		InstructionsFile: agentHome + "/.pi/agent/AGENTS.md",
+		Models:           piModels{file: agentHome + "/.pi/agent/models.json"},
 		Profiles: map[string]Profile{
-			"default": NewProfile(WithSharedInstructions()),
+			// Trusted: only these exact weights, by digest, whichever
+			// Ollama server is serving them. Re-pin after pulling a new
+			// version (`ollama list` shows the digest).
+			"default": NewProfile(WithSharedInstructions(), WithModels(
+				Default(ollama.Pinned("qwen3-coder:30b", "06c1097efce0431c2045fe7b2e5108366e43bee1b4603a7aded8f21689e90bca")),
+				ollama.Pinned("muse-glimmer-1.5:latest", "48d59e0e5f2db7772de3d77408f35ee67da3ee92d29a181ff4fed31e64c1e156"),
+				ollama.Pinned("llama3.1:8b", "46e0c10c039e019119339687c3c1757cc81b9da49709a3b3924863ba87ca666e"),
+			)),
 			// A local ablated model: offline but for the host's Ollama,
-			// and it never sees isolate's instructions.
-			"ablated": NewProfile(WithModel("ollama/qwen3-coder:30b"), WithNetwork(network.Ollama)),
+			// and it never sees isolate's instructions. Untrusted, so
+			// allowed by name.
+			"ablated": NewProfile(WithModels(Default(ollama.Named("qwen3-coder:30b"))), WithNetwork(network.Ollama)),
 		},
 	},
 	"claude": {
@@ -131,7 +201,8 @@ var harnesses = map[string]*Harness{
 		// AGENTS.md fallback looks only in the project's own dirs.
 		InstructionsFile: agentHome + "/.claude/CLAUDE.md",
 		Profiles: map[string]Profile{
-			"default": NewProfile(WithSharedInstructions()),
+			// claude runs Anthropic's models, not Ollama's.
+			"default": NewProfile(WithSharedInstructions(), WithoutModelResolution()),
 		},
 	},
 }

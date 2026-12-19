@@ -2,6 +2,7 @@
 package planner
 
 import (
+	"context"
 	"crypto/rand"
 	"encoding/hex"
 	"errors"
@@ -16,6 +17,7 @@ import (
 	"github.com/dklassen/isolate/internal/agent"
 	"github.com/dklassen/isolate/internal/container"
 	"github.com/dklassen/isolate/internal/network"
+	"github.com/dklassen/isolate/internal/ollama"
 	"github.com/dklassen/isolate/internal/realpath"
 )
 
@@ -41,9 +43,9 @@ type RunRequest struct {
 	// the flag default is "pi". Unknown names are a planning error.
 	Agent string
 
-	// Model is passed to the agent as --model (e.g.
-	// "ollama/qwen3-coder:30b"); "" means use the agent's configured
-	// default.
+	// Model is --model as given (e.g. "ollama/qwen3-coder:30b" or
+	// "qwen3-coder:30b"); "" means the profile's default model, or none for
+	// a profile that skips model resolution.
 	Model string
 
 	// Network is the network mode: "ollama" (only the host's Ollama
@@ -107,8 +109,6 @@ type RunRequest struct {
 // one that is not takes the profile's value (or keeps its flag default if
 // the profile leaves it empty).
 type RunRequestSet struct {
-	// Model was given as --model.
-	Model bool
 	// Network was given as --network.
 	Network bool
 }
@@ -122,6 +122,9 @@ type Planner struct {
 	lookPath func(string) (string, error)
 	// now stamps the firewall-log run directory.
 	now func() time.Time
+	// catalog lists the models on the host's Ollama server, to check a
+	// profile's model allowlist against; nil means none can be checked.
+	catalog ollama.Catalog
 	// assets holds the files central config stores are built from: each
 	// profile's files and the shared skills and instructions; nil means none.
 	assets iofs.FS
@@ -129,10 +132,11 @@ type Planner struct {
 
 // New returns a Planner with the production dependencies: exec.LookPath
 // for the container CLI, time.Now for run-log dir stamps, and assets, laid out as
-// agents/<agent>/profiles/<name>/{initial,managed} plus shared/. Tests inside this package override the deps via
+// agents/<agent>/profiles/<name>/{initial,managed} plus shared/. catalog is
+// the host's Ollama server. Tests inside this package override the deps via
 // their own constructor.
-func New(assets iofs.FS) Planner {
-	return Planner{lookPath: exec.LookPath, now: time.Now, assets: assets}
+func New(assets iofs.FS, catalog ollama.Catalog) Planner {
+	return Planner{lookPath: exec.LookPath, now: time.Now, assets: assets, catalog: catalog}
 }
 
 // Planned is what Plan hands back: the container spec to run, plus the
@@ -154,12 +158,16 @@ type Planned struct {
 	// StateDir is the folder's central config store mounted as the agent's
 	// config dir, or "" when the run used an explicit config or none.
 	StateDir string
+	// Models are the models the run may use: the allowed ones the Ollama
+	// server has. nil when the profile skips model resolution.
+	Models []string
 }
 
-// Plan resolves req into the container spec to run. On error, nothing has
+// Plan resolves req into the container spec to run; ctx bounds the checks
+// that ask other services (the Ollama server). On error, nothing has
 // been started and the error is fully formed (flag-prefixed,
 // sentinel-wrapped) for the caller to print and exit on.
-func (p Planner) Plan(req RunRequest) (Planned, error) {
+func (p Planner) Plan(ctx context.Context, req RunRequest) (Planned, error) {
 	ag, err := agent.Lookup(req.Agent)
 	if err != nil {
 		return Planned{}, fmt.Errorf("%w", err)
@@ -204,6 +212,10 @@ func (p Planner) Plan(req RunRequest) (Planned, error) {
 	if err != nil {
 		return Planned{}, err
 	}
+	models, err := p.resolveModels(ctx, ag, prof, req.Model)
+	if err != nil {
+		return Planned{}, err
+	}
 	containerBin, err := p.lookPath("container")
 	if err != nil {
 		// The resolved error is an implementation detail; the user-facing
@@ -215,6 +227,9 @@ func (p Planner) Plan(req RunRequest) (Planned, error) {
 	if err != nil {
 		return Planned{}, err
 	}
+	if err := models.write(stateDir); err != nil {
+		return Planned{}, err
+	}
 	c.Mounts = append(c.Mounts, mounts...)
 	runLogDir, err := fwLog.newRunDir(ag.Name, p.now())
 	if err != nil {
@@ -224,11 +239,11 @@ func (p Planner) Plan(req RunRequest) (Planned, error) {
 		c.Mounts = append(c.Mounts, bind(runLogDir, network.FirewallLogDir))
 	}
 
-	if req.Model != "" {
-		c.Command = append(c.Command, "--model", req.Model)
+	if models.model != "" {
+		c.Command = append(c.Command, "--model", models.model)
 	}
 	c.Command = append(c.Command, req.AgentArgs...)
-	return Planned{Spec: c, ContainerBin: containerBin, Network: netMode, AbsTarget: absTarget.String(), RunLogDir: runLogDir.String(), StateDir: stateDir}, nil
+	return Planned{Spec: c, ContainerBin: containerBin, Network: netMode, AbsTarget: absTarget.String(), RunLogDir: runLogDir.String(), StateDir: stateDir, Models: models.names}, nil
 }
 
 // resolveTarget returns where the <folder> to isolate really is. The folder

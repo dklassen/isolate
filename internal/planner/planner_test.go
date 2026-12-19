@@ -83,8 +83,8 @@ func TestPlan(t *testing.T) {
 	okLookPath := func(string) (string, error) { return "/usr/bin/container", nil }
 	missingBin := func(string) (string, error) { return "", exec.ErrNotFound }
 	fixedNow := func() time.Time { return time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC) }
-	// 11434 is Ollama's port, which internal/network keeps unexported;
-	// pinning the literal here keeps the egress contract honest.
+	// 11434 is Ollama's port (ollama.Port); pinning the literal here keeps
+	// the egress contract honest.
 	ollamaEgress := "ISOLATE_EGRESS=tcp:" + container.HostAlias + "=" + container.HostAliasIP + ":11434"
 
 	tests := []struct {
@@ -119,7 +119,7 @@ func TestPlan(t *testing.T) {
 				Env:         []string{ollamaEgress},
 				Mounts:      []container.Mount{{Host: resolvedFolder, Target: "/workspace"}},
 				Memory:      "4g",
-				Command:     []string{"pi"},
+				Command:     []string{"pi", "--model", "ollama/qwen3-coder:30b"},
 			}
 			if !reflect.DeepEqual(c, want) {
 				t.Fatalf("spec =\n%+v\nwant\n%+v", c, want)
@@ -157,7 +157,7 @@ func TestPlan(t *testing.T) {
 				{Host: filepath.Join(dir, "sessions"), Target: pi.SessionsDir},
 			},
 			Memory:  "4g",
-			Command: []string{"pi"},
+			Command: []string{"pi", "--model", "ollama/qwen3-coder:30b"},
 		},
 	}, {
 		name:    "missing sessions dir is rejected, not created",
@@ -221,7 +221,7 @@ func TestPlan(t *testing.T) {
 			}
 			// The same injected clock must not reuse the dir name: the
 			// random suffix is what keeps concurrent runs apart.
-			again, err := planner.NewForTest(okLookPath, fixedNow, nil).Plan(req)
+			again, err := planner.NewForTest(okLookPath, fixedNow, nil, trustedServer(t)).Plan(t.Context(), req)
 			if err != nil {
 				t.Fatalf("second Plan: %v", err)
 			}
@@ -243,7 +243,7 @@ func TestPlan(t *testing.T) {
 			EnvFiles:    []string{secrets},
 			Mounts:      []container.Mount{{Host: resolvedFolder, Target: "/workspace"}},
 			Memory:      "4g",
-			Command:     []string{"pi"},
+			Command:     []string{"pi", "--model", "ollama/qwen3-coder:30b"},
 		},
 	}, {
 		name: "model and agent args order the command",
@@ -276,18 +276,29 @@ func TestPlan(t *testing.T) {
 			}
 		},
 	}, {
-		name: "cli --model and --network override the profile",
+		name: "cli --network overrides the profile",
 		req: planner.RunRequest{
-			Folder: folder, Agent: "pi", Network: network.Open.String(), Model: "other", Profile: "ablated",
-			Set: planner.RunRequestSet{Model: true, Network: true},
+			Folder: folder, Agent: "pi", Network: network.Open.String(), Profile: "ablated",
+			Set: planner.RunRequestSet{Network: true},
 		},
 		check: func(t *testing.T, _ planner.RunRequest, c container.Spec) {
 			t.Helper()
-			if want := []string{"pi", "--model", "other"}; !slices.Equal(c.Command, want) {
-				t.Errorf("command = %v, want %v from the command line", c.Command, want)
+			if want := []string{"pi", "--model", "ollama/qwen3-coder:30b"}; !slices.Equal(c.Command, want) {
+				t.Errorf("command = %v, want %v from the profile", c.Command, want)
 			}
 			if c.Network != "" {
 				t.Errorf("network = %q, want open (none) from the command line", c.Network)
+			}
+		},
+	}, {
+		name: "cli --model picks another model the profile allows",
+		req: planner.RunRequest{
+			Folder: folder, Agent: "pi", Network: network.Open.String(), Model: "ollama/muse-glimmer-1.5:latest",
+		},
+		check: func(t *testing.T, _ planner.RunRequest, c container.Spec) {
+			t.Helper()
+			if want := []string{"pi", "--model", "ollama/muse-glimmer-1.5:latest"}; !slices.Equal(c.Command, want) {
+				t.Errorf("command = %v, want %v from the command line", c.Command, want)
 			}
 		},
 	}, {
@@ -309,7 +320,7 @@ func TestPlan(t *testing.T) {
 				// The real lookup would make the test depend on the host having container.
 				lookPath = okLookPath
 			}
-			pl, err := planner.NewForTest(lookPath, tt.now, nil).Plan(req)
+			pl, err := planner.NewForTest(lookPath, tt.now, nil, trustedServer(t)).Plan(t.Context(), req)
 			if tt.wantErr != nil || tt.wantMsg != "" {
 				if err == nil || (tt.wantErr != nil && !errors.Is(err, tt.wantErr)) {
 					t.Fatalf("err = %v, want it to match %v", err, tt.wantErr)

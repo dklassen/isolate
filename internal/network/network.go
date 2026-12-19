@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"github.com/dklassen/isolate/internal/container"
+	"github.com/dklassen/isolate/internal/ollama"
 )
 
 const (
@@ -23,8 +24,6 @@ const (
 	// EgressEnv carries a run's firewall allowlist to entrypoint.sh as
 	// space-separated Endpoint.String values. Unset means no firewall.
 	EgressEnv = "ISOLATE_EGRESS"
-
-	ollamaPort = 11434
 )
 
 var errUnknownMode = errors.New("unknown network mode")
@@ -112,7 +111,7 @@ var (
 	Host = Mode{name: "host", reach: HostOnly}
 	// Ollama is Host narrowed by the firewall to the port Ollama listens on.
 	Ollama = Mode{name: "ollama", reach: HostOnly, firewall: &Firewall{
-		Allow: []HostPort{{Proto: TCP, Port: ollamaPort}},
+		Allow: []HostPort{{Proto: TCP, Port: ollama.Port}},
 	}}
 
 	modes = []Mode{Open, Host, Ollama}

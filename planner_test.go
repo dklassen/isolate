@@ -44,7 +44,7 @@ func TestBuildRequestScalarDefaultsAndSet(t *testing.T) {
 	if req.Folder != "." || req.Agent != "pi" || req.Memory != "4g" {
 		t.Fatalf("req = %+v, want the flag defaults (agent pi, memory 4g)", req)
 	}
-	if req.Set.Model || req.Set.Network {
+	if req.Set.Network {
 		t.Fatalf("Set = %+v, want all false when nothing was given on the command line", req.Set)
 	}
 
@@ -52,8 +52,8 @@ func TestBuildRequestScalarDefaultsAndSet(t *testing.T) {
 	if err != nil {
 		t.Fatalf("buildRequest: %v", err)
 	}
-	if req.Model != "m" || !req.Set.Model {
-		t.Fatalf("model, Set.Model = %q, %v, want m, true", req.Model, req.Set.Model)
+	if req.Model != "m" {
+		t.Fatalf("model = %q, want m", req.Model)
 	}
 	if req.Set.Network {
 		t.Fatal("Set.Network = true; --network was not given")
@@ -117,7 +117,7 @@ func TestBuildRequestRoundTripsEveryField(t *testing.T) {
 		SecretsFiles: []string{"a.env"},
 		Memory:       "2g",
 		AgentArgs:    []string{"--dangerously-skip-permissions"},
-		Set:          planner.RunRequestSet{Model: true, Network: true},
+		Set:          planner.RunRequestSet{Network: true},
 	}
 	// TTY is injected from the test runner's own stdin, so it is the one
 	// field the assertion cannot pin down; normalize it before comparing.
