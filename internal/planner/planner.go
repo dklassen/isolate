@@ -43,9 +43,9 @@ type RunRequest struct {
 	// the flag default is "pi". Unknown names are a planning error.
 	Agent string
 
-	// Model is --model as given (e.g. "ollama/qwen3-coder:30b" or
-	// "qwen3-coder:30b"); "" means the profile's default model, or none for
-	// a profile that skips model resolution.
+	// Model is --model as given: an Ollama model name (e.g.
+	// "qwen3-coder:30b") for a profile that resolves models; "" means the
+	// profile's default model, or none for a profile that skips resolution.
 	Model string
 
 	// Network is the network mode: "ollama" (only the host's Ollama
@@ -122,6 +122,8 @@ type Planner struct {
 	lookPath func(string) (string, error)
 	// now stamps the firewall-log run directory.
 	now func() time.Time
+	// agents finds the agent a run names.
+	agents agent.Registry
 	// catalog lists the models on the host's Ollama server, to check a
 	// profile's model allowlist against; nil means none can be checked.
 	catalog ollama.Catalog
@@ -132,11 +134,11 @@ type Planner struct {
 
 // New returns a Planner with the production dependencies: exec.LookPath
 // for the container CLI, time.Now for run-log dir stamps, and assets, laid out as
-// agents/<agent>/profiles/<name>/{initial,managed} plus shared/. catalog is
-// the host's Ollama server. Tests inside this package override the deps via
+// agents/<agent>/profiles/<name>/{initial,managed} plus shared/. agents is
+// the registry runs name agents from; catalog is the host's Ollama server. Tests inside this package override the deps via
 // their own constructor.
-func New(assets iofs.FS, catalog ollama.Catalog) Planner {
-	return Planner{lookPath: exec.LookPath, now: time.Now, assets: assets, catalog: catalog}
+func New(assets iofs.FS, agents agent.Registry, catalog ollama.Catalog) Planner {
+	return Planner{lookPath: exec.LookPath, now: time.Now, assets: assets, agents: agents, catalog: catalog}
 }
 
 // Planned is what Plan hands back: the container spec to run, plus the
@@ -168,7 +170,7 @@ type Planned struct {
 // been started and the error is fully formed (flag-prefixed,
 // sentinel-wrapped) for the caller to print and exit on.
 func (p Planner) Plan(ctx context.Context, req RunRequest) (Planned, error) {
-	ag, err := agent.Lookup(req.Agent)
+	ag, err := p.agents.Lookup(req.Agent)
 	if err != nil {
 		return Planned{}, fmt.Errorf("%w", err)
 	}

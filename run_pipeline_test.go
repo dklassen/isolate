@@ -66,7 +66,20 @@ func pipelinePlanner(t *testing.T) (pl planner.Planner, bin string) {
 		t.Fatalf("chmod fake container: %v", err)
 	}
 	t.Setenv("PATH", binDir)
-	return planner.New(nil, allowedServer(t)), bin
+	return planner.New(nil, pipelineAgents(), pipelineOllama), bin
+}
+
+// pipelineAgents is pi as isolate defines it, with a profile of the tests'
+// own: two allowed models, so the banner's count is the tests' to know.
+func pipelineAgents() agent.Harnesses {
+	pi := *agent.Builtin()["pi"]
+	pi.Profiles = map[string]agent.Profile{
+		"default": agent.NewProfile(agent.WithModels(
+			agent.Default(ollama.Named("test-model:1")),
+			ollama.Named("test-other:1"),
+		)),
+	}
+	return agent.Harnesses{"pi": &pi}
 }
 
 // fakeOllama is an Ollama server holding a fixed set of models.
@@ -74,28 +87,8 @@ type fakeOllama []ollama.Model
 
 func (f fakeOllama) Models(context.Context) ([]ollama.Model, error) { return f, nil }
 
-// allowedServer is an Ollama server holding every model pi's profiles
-// allow, under the digests they pin.
-func allowedServer(t *testing.T) fakeOllama {
-	t.Helper()
-	pi, err := agent.Lookup("pi")
-	if err != nil {
-		t.Fatal(err)
-	}
-	digests := map[string]string{}
-	for _, prof := range pi.Profiles {
-		for _, r := range prof.Models() {
-			if d, ok := digests[r.Name()]; !ok || d == "" {
-				digests[r.Name()] = r.Digest()
-			}
-		}
-	}
-	var models fakeOllama
-	for name, digest := range digests {
-		models = append(models, ollama.Model{Name: name, Digest: digest})
-	}
-	return models
-}
+// pipelineOllama holds both of pipelineAgents' models.
+var pipelineOllama = fakeOllama{{Name: "test-model:1"}, {Name: "test-other:1"}}
 
 func TestRunPipelineChecksThenRuns(t *testing.T) {
 	dir := t.TempDir()
@@ -124,7 +117,7 @@ func TestRunPipelineChecksThenRuns(t *testing.T) {
 	if !reflect.DeepEqual(rt.checked[0], rt.ran[0]) {
 		t.Fatal("Run spec != Check spec")
 	}
-	for _, want := range []string{"--- Container Sandbox Active ---", "Isolating to:", "Network: ollama", "Models: 3\n"} {
+	for _, want := range []string{"--- Container Sandbox Active ---", "Isolating to:", "Network: ollama", "Models: 2\n"} {
 		if !strings.Contains(out.String(), want) {
 			t.Fatalf("banner missing %q; got %q", want, out.String())
 		}
@@ -232,60 +225,5 @@ func TestRunPipelineCanceledContextSurfacesCancellation(t *testing.T) {
 	}
 	if len(rt.ran) != 1 {
 		t.Fatalf("Run called %d times, want 1", len(rt.ran))
-	}
-}
-
-// The shipped binary's own embedded profiles create a working pi store, and
-// the banner says where it is.
-func TestRunPipelineCreatesStoreFromBundledProfiles(t *testing.T) {
-	pipelinePlanner(t) // only for the fake container CLI on PATH
-	dataHome := t.TempDir()
-	t.Setenv("XDG_DATA_HOME", dataHome)
-	var out bytes.Buffer
-	_, err := runPipeline(context.Background(), planner.New(bundledAssets(), allowedServer(t)), planner.RunRequest{
-		Folder:  t.TempDir(),
-		Agent:   "pi",
-		Network: "ollama",
-	}, func(string) container.Runtime { return &recordingRuntime{} }, &out)
-	if err != nil {
-		t.Fatalf("runPipeline: %v", err)
-	}
-	stores, err := filepath.Glob(filepath.Join(dataHome, "isolate", "projects", "*", "pi", "default"))
-	if err != nil || len(stores) != 1 {
-		t.Fatalf("stores = %v (err %v), want one pi default store", stores, err)
-	}
-	if want := "Agent state: " + stores[0] + "\n"; !strings.Contains(out.String(), want) {
-		t.Errorf("banner %q lacks %q", out.String(), want)
-	}
-	for _, f := range []string{"AGENTS.md", "settings.json", "APPEND_SYSTEM.md", "models.json", "skills/grill-me/SKILL.md"} {
-		if _, err := os.Stat(filepath.Join(stores[0], "agent", filepath.FromSlash(f))); err != nil {
-			t.Errorf("store lacks agent/%s: %v", f, err)
-		}
-	}
-}
-
-// The checked-in ablated profile gets its own store with no memory file and
-// no isolate instructions.
-func TestRunPipelineAblatedProfileStore(t *testing.T) {
-	pipelinePlanner(t) // only for the fake container CLI on PATH
-	dataHome := t.TempDir()
-	t.Setenv("XDG_DATA_HOME", dataHome)
-	_, err := runPipeline(context.Background(), planner.New(bundledAssets(), allowedServer(t)), planner.RunRequest{
-		Profile: "ablated",
-		Folder:  t.TempDir(),
-		Agent:   "pi",
-		Network: "ollama",
-	}, func(string) container.Runtime { return &recordingRuntime{} }, io.Discard)
-	if err != nil {
-		t.Fatalf("runPipeline: %v", err)
-	}
-	stores, err := filepath.Glob(filepath.Join(dataHome, "isolate", "projects", "*", "pi", "ablated"))
-	if err != nil || len(stores) != 1 {
-		t.Fatalf("stores = %v (err %v), want one pi ablated store", stores, err)
-	}
-	for _, f := range []string{"AGENTS.md", "APPEND_SYSTEM.md"} {
-		if _, err := os.Stat(filepath.Join(stores[0], "agent", f)); !errors.Is(err, os.ErrNotExist) {
-			t.Errorf("ablated store has agent/%s (err %v), want none", f, err)
-		}
 	}
 }

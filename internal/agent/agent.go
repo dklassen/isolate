@@ -165,7 +165,19 @@ func (p Profile) SharedInstructions() bool { return p.sharedInstructions }
 // keep in sync with assets/Containerfile.
 const agentHome = "/home/agent"
 
-var harnesses = map[string]*Harness{
+// Registry finds a coding agent by name: the built-in one for runs, a fixture
+// in tests, so tests don't depend on how isolate's own profiles are set.
+type Registry interface {
+	Lookup(name string) (*Harness, error)
+}
+
+// Harnesses is a Registry of agents by name.
+type Harnesses map[string]*Harness
+
+// Builtin is isolate's own registry: the agents and profiles it ships.
+func Builtin() Harnesses { return harnesses }
+
+var harnesses = Harnesses{
 	"pi": {
 		Name:             "pi",
 		ConfigDir:        agentHome + "/.pi",
@@ -178,9 +190,7 @@ var harnesses = map[string]*Harness{
 			// Ollama server is serving them. Re-pin after pulling a new
 			// version (`ollama list` shows the digest).
 			"default": NewProfile(WithSharedInstructions(), WithModels(
-				Default(ollama.Pinned("qwen3-coder:30b", "06c1097efce0431c2045fe7b2e5108366e43bee1b4603a7aded8f21689e90bca")),
-				ollama.Pinned("muse-glimmer-1.5:latest", "48d59e0e5f2db7772de3d77408f35ee67da3ee92d29a181ff4fed31e64c1e156"),
-				ollama.Pinned("llama3.1:8b", "46e0c10c039e019119339687c3c1757cc81b9da49709a3b3924863ba87ca666e"),
+				Default(ollama.Pinned("muse-glimmer-1.5:latest", "48d59e0e5f2db7772de3d77408f35ee67da3ee92d29a181ff4fed31e64c1e156")),
 			)),
 			// A local ablated model: offline but for the host's Ollama,
 			// and it never sees isolate's instructions. Untrusted, so
@@ -209,13 +219,13 @@ var harnesses = map[string]*Harness{
 
 // Lookup returns the agent registered under name. An unknown name is an
 // error listing the registered agents.
-func Lookup(name string) (*Harness, error) {
-	agent, ok := harnesses[name]
+func (h Harnesses) Lookup(name string) (*Harness, error) {
+	agent, ok := h[name]
 	if !ok {
 		// Derive the known list from the registry so adding an agent can't
 		// leave a stale hint behind.
-		names := make([]string, 0, len(harnesses))
-		for n := range harnesses {
+		names := make([]string, 0, len(h))
+		for n := range h {
 			names = append(names, n)
 		}
 		sort.Strings(names)

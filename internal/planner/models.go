@@ -43,7 +43,7 @@ func (p Planner) resolveModels(ctx context.Context, ag *agent.Harness, prof prof
 	}
 	run := prof.DefaultModel()
 	if model != "" {
-		run = ag.Models.Name(model)
+		run = model
 	}
 	res, err := ollama.Resolve(installed, rules, run)
 	if err != nil {

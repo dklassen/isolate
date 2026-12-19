@@ -8,8 +8,8 @@ import (
 	"github.com/dklassen/isolate/internal/ollama"
 )
 
-// ollamaProvider is the provider name isolate registers Ollama's models
-// under, and so the prefix of a model given to an agent as --model.
+// ollamaProvider is the provider name isolate registers Ollama's models under
+// in pi's catalog.
 const ollamaProvider = "ollama"
 
 // ModelCatalog is how an agent is told which Ollama models it may run: a
@@ -20,10 +20,8 @@ type ModelCatalog interface {
 	// Render is the catalog listing models, served at endpoint, the
 	// container-side base URL of the Ollama server.
 	Render(endpoint string, models []ollama.Model) ([]byte, error)
-	// Ref is how the agent's --model names the Ollama model called name.
+	// Ref is how the agent's --model names the Ollama model
 	Ref(name string) string
-	// Name is the Ollama model a --model value refers to.
-	Name(ref string) string
 }
 
 // piModels is pi's models.json: a provider extending pi's catalog with the
@@ -34,9 +32,8 @@ type piModels struct {
 
 func (p piModels) File() string { return p.file }
 
-func (piModels) Ref(name string) string { return ollamaProvider + "/" + name }
-
-func (piModels) Name(ref string) string { return strings.TrimPrefix(ref, ollamaProvider+"/") }
+// Ref is name as is: pi finds a model by its exact ID.
+func (piModels) Ref(name string) string { return name }
 
 type piModelsJSON struct {
 	Providers map[string]piProvider `json:"providers"`

@@ -13,6 +13,7 @@ import (
 	"github.com/spf13/cobra"
 	"github.com/spf13/pflag"
 
+	"github.com/dklassen/isolate/internal/agent"
 	"github.com/dklassen/isolate/internal/container"
 	"github.com/dklassen/isolate/internal/network"
 	"github.com/dklassen/isolate/internal/ollama"
@@ -58,7 +59,7 @@ func newRunFlags(fs *pflag.FlagSet) *runFlags {
 		fs:           fs,
 		profile:      fs.String(flagProfile, "", "Agent profile to run: its model, network and the files its per-folder store is built from (internal/agent; empty means \"default\"); --model and --network override it"),
 		agent:        fs.String(flagAgent, "pi", "Which agent to run inside the container (pi, claude)"),
-		model:        fs.String(flagModel, "", "Model passed to the agent as --model (e.g. ollama/qwen3-coder:30b for pi); empty uses the profile's default model"),
+		model:        fs.String(flagModel, "", "Model passed to the agent as --model: an Ollama model name (e.g. qwen3-coder:30b) for a profile with a model allowlist, which must allow it; empty uses the profile's default model"),
 		network:      fs.String(flagNetwork, network.Ollama.String(), "Network access: "+networkHelp()),
 		config:       fs.String(flagConfig, "", "Path to an existing host config directory, live-mounted read-write as the agent's config directory (session history, installed extensions, and other runtime writes persist back to this directory)"),
 		configFile:   fs.String(flagConfigFile, "", "Path to a single host config file, live-mounted read-write as the agent's top-level config file (only supported by agents that have one, e.g. claude's .claude.json)"),
@@ -185,7 +186,7 @@ func runCmd(rf *runFlags, folder string, agentArgs []string) {
 	// context.Background: signals stay at their default disposition until
 	// the signal-handling RFC decides shutdown policy (the daemon already
 	// tears the container down when this process or the container CLI dies).
-	exitCode, err := runPipeline(context.Background(), planner.New(bundledAssets(), ollama.NewHostClient(os.Getenv)), req, container.NewAppleRuntime, os.Stdout)
+	exitCode, err := runPipeline(context.Background(), planner.New(bundledAssets(), agent.Builtin(), ollama.NewHostClient(os.Getenv)), req, container.NewAppleRuntime, os.Stdout)
 	must(err)
 	if exitCode != 0 {
 		os.Exit(exitCode)

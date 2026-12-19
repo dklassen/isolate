@@ -89,7 +89,7 @@ func TestBuildRequestRoundTripsEveryField(t *testing.T) {
 	args := []string{
 		"--profile", "ablated",
 		"--agent", "claude",
-		"--model", "ollama/qwen3-coder:30b",
+		"--model", "qwen3-coder:30b",
 		"--network", network.Open.String(),
 		"--config", "assets/claude/config",
 		"--config-file", "claude.json",
@@ -108,7 +108,7 @@ func TestBuildRequestRoundTripsEveryField(t *testing.T) {
 		Profile:      "ablated",
 		Folder:       ".",
 		Agent:        "claude",
-		Model:        "ollama/qwen3-coder:30b",
+		Model:        "qwen3-coder:30b",
 		Network:      network.Open.String(),
 		Config:       "assets/claude/config",
 		ConfigFile:   "claude.json",

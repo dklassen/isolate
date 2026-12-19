@@ -23,44 +23,12 @@ type fakeCatalog struct {
 
 func (f fakeCatalog) Models(context.Context) ([]ollama.Model, error) { return f.models, f.err }
 
-// piDefaultRules is the real pi default profile's allowlist, so these tests
-// follow its pins rather than copying them.
-func piDefaultRules(t *testing.T) []ollama.Rule {
-	t.Helper()
-	pi, err := agent.Lookup("pi")
-	if err != nil {
-		t.Fatal(err)
-	}
-	rules := pi.Profiles["default"].Models()
-	if len(rules) < 2 {
-		t.Fatalf("pi default allows %d models; these tests need at least 2", len(rules))
-	}
-	return rules
-}
-
-// serverWith is a server holding exactly the models rules pin, under their
-// pinned digests, plus one model no profile allows.
-func serverWith(rules []ollama.Rule) fakeCatalog {
-	var models []ollama.Model
-	for _, r := range rules {
-		models = append(models, ollama.Model{Name: r.Name(), Digest: r.Digest(), Capabilities: []ollama.Capability{ollama.Tools}, ContextLength: 32768})
-	}
-	models = append(models, ollama.Model{Name: "unvetted:latest", Digest: "ffff", ContextLength: 8192})
-	return fakeCatalog{models: models}
-}
-
-// trustedServer is a server with the pi default profile's models.
-func trustedServer(t *testing.T) fakeCatalog {
-	t.Helper()
-	return serverWith(piDefaultRules(t))
-}
-
 func planWithCatalog(t *testing.T, catalog ollama.Catalog, req planner.RunRequest) (planner.Planned, error) {
 	t.Helper()
 	okLookPath := func(string) (string, error) { return "/usr/bin/container", nil }
 	req.Agent = "pi"
 	req.Network = "open"
-	return planner.NewForTest(okLookPath, nil, stateAssets(), catalog).Plan(t.Context(), req) //nolint:wrapcheck // test helper
+	return planner.NewForTest(okLookPath, nil, stateAssets(), fixtureAgents(), catalog).Plan(t.Context(), req) //nolint:wrapcheck // test helper
 }
 
 // storeModelIDs reads the model IDs from the models.json written to the
@@ -94,24 +62,24 @@ func storeModelIDs(t *testing.T, pl planner.Planned) []string {
 // Each run's models.json is written fresh from the server: the profile's
 // allowed models that are installed, and nothing else the server has.
 func TestPlanWritesAllowedInstalledModels(t *testing.T) {
-	stateEnv(t)
-	rules := piDefaultRules(t)
-	// The server lacks the last allowed model: it is not offered.
-	server := serverWith(rules[:len(rules)-1])
-	pl, err := planWithCatalog(t, server, planner.RunRequest{Folder: folderIn(t)})
-	if err != nil {
-		t.Fatalf("Plan: %v", err)
-	}
-	var want []string
-	for _, r := range rules[:len(rules)-1] {
-		want = append(want, r.Name())
-	}
-	slices.Sort(want)
-	if got := storeModelIDs(t, pl); !slices.Equal(got, want) {
-		t.Errorf("models.json lists %q, want %q", got, want)
-	}
-	if !slices.Contains(pl.Spec.Command, "ollama/"+rules[0].Name()) { // the registry marks the first rule Default
-		t.Errorf("command %q does not start the profile's model %q", pl.Spec.Command, rules[0].Name())
+	for name, tt := range map[string]struct {
+		server fakeCatalog
+		want   []string
+	}{
+		"all allowed installed": {fixtureServer(), []string{fixtureDefault, fixtureOther}},
+		"one allowed missing":   {fixtureServer().without(fixtureOther), []string{fixtureDefault}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			stateEnv(t)
+			pl, err := planWithCatalog(t, tt.server, planner.RunRequest{Folder: folderIn(t)})
+			if err != nil {
+				t.Fatalf("Plan: %v", err)
+			}
+			want := slices.Sorted(slices.Values(tt.want))
+			if got := storeModelIDs(t, pl); !slices.Equal(got, want) {
+				t.Errorf("models.json lists %q, want %q", got, want)
+			}
+		})
 	}
 }
 
@@ -119,8 +87,8 @@ func TestPlanWritesAllowedInstalledModels(t *testing.T) {
 // it, and the refused run leaves no store behind.
 func TestPlanRefusesModelNotAllowed(t *testing.T) {
 	dataHome, folder := stateEnv(t)
-	_, err := planWithCatalog(t, trustedServer(t), planner.RunRequest{
-		Folder: folder, Model: "ollama/unvetted:latest",
+	_, err := planWithCatalog(t, fixtureServer(), planner.RunRequest{
+		Folder: folder, Model: fixtureUnvetted,
 	})
 	if !errors.Is(err, ollama.ErrNotAllowed) {
 		t.Fatalf("err = %v, want ErrNotAllowed", err)
@@ -132,9 +100,7 @@ func TestPlanRefusesModelNotAllowed(t *testing.T) {
 // weights: the run is refused.
 func TestPlanRefusesPinnedModelWithOtherDigest(t *testing.T) {
 	dataHome, folder := stateEnv(t)
-	server := trustedServer(t)
-	server.models[0].Digest = "0000"
-	_, err := planWithCatalog(t, server, planner.RunRequest{Folder: folder})
+	_, err := planWithCatalog(t, fixtureServer().withDigest(fixtureDefault, "0000"), planner.RunRequest{Folder: folder})
 	if !errors.Is(err, ollama.ErrDigestMismatch) {
 		t.Fatalf("err = %v, want ErrDigestMismatch", err)
 	}
@@ -155,16 +121,12 @@ func TestPlanRefusesWhenOllamaUnreachable(t *testing.T) {
 // The banner can say which models the run may use.
 func TestPlanReportsAllowedModels(t *testing.T) {
 	stateEnv(t)
-	rules := piDefaultRules(t)
-	pl, err := planWithCatalog(t, trustedServer(t), planner.RunRequest{Folder: folderIn(t)})
+	pl, err := planWithCatalog(t, fixtureServer(), planner.RunRequest{Folder: folderIn(t)})
 	if err != nil {
 		t.Fatalf("Plan: %v", err)
 	}
-	var want []string
-	for _, r := range rules {
-		want = append(want, r.Name())
-	}
-	if !slices.Equal(pl.Models, want) {
+	// In allowlist order.
+	if want := []string{fixtureDefault, fixtureOther}; !slices.Equal(pl.Models, want) {
 		t.Errorf("Planned.Models = %q, want %q", pl.Models, want)
 	}
 }
@@ -208,7 +170,7 @@ func TestPlanPassesContextToOllama(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 	okLookPath := func(string) (string, error) { return "/usr/bin/container", nil }
-	_, err := planner.NewForTest(okLookPath, nil, stateAssets(), ctxCatalog{trustedServer(t)}).
+	_, err := planner.NewForTest(okLookPath, nil, stateAssets(), fixtureAgents(), ctxCatalog{fixtureServer()}).
 		Plan(ctx, planner.RunRequest{Folder: folder, Agent: "pi", Network: "open"})
 	if !errors.Is(err, context.Canceled) {
 		t.Fatalf("err = %v, want context.Canceled", err)
@@ -221,7 +183,7 @@ func TestPlanPassesContextToOllama(t *testing.T) {
 func TestPlanSkipsModelResolutionWhenProfileOptsOut(t *testing.T) {
 	stateEnv(t)
 	okLookPath := func(string) (string, error) { return "/usr/bin/container", nil }
-	pl, err := planner.NewForTest(okLookPath, nil, nil, fakeCatalog{err: ollama.ErrUnreachable}).
+	pl, err := planner.NewForTest(okLookPath, nil, nil, fixtureAgents(), fakeCatalog{err: ollama.ErrUnreachable}).
 		Plan(t.Context(), planner.RunRequest{Folder: folderIn(t), Agent: "claude", Network: "open"})
 	if err != nil {
 		t.Fatalf("Plan: %v", err)
@@ -239,26 +201,20 @@ func modelArg(command []string) string {
 	return ""
 }
 
-// pi is handed the model that was checked, in its own naming, whatever form
-// --model took, or the profile's marked default without one.
+// pi is handed the model that was checked: --model's, or the profile's
+// marked default without one.
 func TestPlanPassesTheCheckedModel(t *testing.T) {
-	pi, err := agent.Lookup("pi")
-	if err != nil {
-		t.Fatal(err)
-	}
-	def := pi.Profiles["default"].DefaultModel()
 	for name, tt := range map[string]struct {
 		model string
 		want  string
 	}{
-		"no --model: the marked default":  {"", "ollama/" + def},
-		"bare --model gains the provider": {"muse-glimmer-1.5:latest", "ollama/muse-glimmer-1.5:latest"},
-		"prefixed --model is kept":        {"ollama/muse-glimmer-1.5:latest", "ollama/muse-glimmer-1.5:latest"},
+		"no --model: the marked default": {"", fixtureDefault},
+		"--model: another allowed model": {fixtureOther, fixtureOther},
 	} {
 		t.Run(name, func(t *testing.T) {
 			stateEnv(t)
 			req := planner.RunRequest{Folder: folderIn(t), Model: tt.model}
-			pl, err := planWithCatalog(t, trustedServer(t), req)
+			pl, err := planWithCatalog(t, fixtureServer(), req)
 			if err != nil {
 				t.Fatalf("Plan: %v", err)
 			}
@@ -279,7 +235,7 @@ func TestPlanPassesModelThroughWhenResolutionSkipped(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			stateEnv(t)
-			pl, err := planner.NewForTest(okLookPath, nil, nil, fakeCatalog{err: ollama.ErrUnreachable}).Plan(t.Context(), planner.RunRequest{
+			pl, err := planner.NewForTest(okLookPath, nil, nil, fixtureAgents(), fakeCatalog{err: ollama.ErrUnreachable}).Plan(t.Context(), planner.RunRequest{
 				Folder: folderIn(t), Agent: "claude", Network: "open",
 				Model: tt.model,
 			})
@@ -290,5 +246,41 @@ func TestPlanPassesModelThroughWhenResolutionSkipped(t *testing.T) {
 				t.Errorf("--model %q, want %q (command %q)", got, tt.want, pl.Spec.Command)
 			}
 		})
+	}
+}
+
+// --model names a model by its Ollama name only: a provider prefix is not
+// part of it, so a prefixed name is not on the allowlist.
+func TestPlanRefusesPrefixedModel(t *testing.T) {
+	dataHome, folder := stateEnv(t)
+	_, err := planWithCatalog(t, fixtureServer(), planner.RunRequest{Folder: folder, Model: "ollama/" + fixtureOther})
+	if !errors.Is(err, ollama.ErrNotAllowed) {
+		t.Fatalf("err = %v, want ErrNotAllowed", err)
+	}
+	assertNoStores(t, dataHome)
+}
+
+// prefixingCatalog is an agent catalog whose --model names a model its own
+// way, as a future agent's might.
+type prefixingCatalog struct{ agent.ModelCatalog }
+
+func (prefixingCatalog) Ref(name string) string { return "local:" + name }
+
+// The planner names the checked model the way the agent's catalog says, so
+// an agent with its own --model form needs no planner change.
+func TestPlanNamesTheModelThroughTheAgentCatalog(t *testing.T) {
+	stateEnv(t)
+	agents := fixtureAgents()
+	pi := *agents["pi"]
+	pi.Models = prefixingCatalog{pi.Models}
+	agents["pi"] = &pi
+	okLookPath := func(string) (string, error) { return "/usr/bin/container", nil }
+	pl, err := planner.NewForTest(okLookPath, nil, stateAssets(), agents, fixtureServer()).
+		Plan(t.Context(), planner.RunRequest{Folder: folderIn(t), Agent: "pi", Network: "open"})
+	if err != nil {
+		t.Fatalf("Plan: %v", err)
+	}
+	if got, want := modelArg(pl.Spec.Command), "local:"+fixtureDefault; got != want {
+		t.Errorf("--model %q, want %q", got, want)
 	}
 }

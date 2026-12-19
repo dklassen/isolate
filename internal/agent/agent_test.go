@@ -11,10 +11,13 @@ import (
 	"github.com/dklassen/isolate/internal/ollama"
 )
 
+// fixture is a registry of two agents, independent of isolate's own.
+var fixture = Harnesses{"a": {Name: "a"}, "b": {Name: "b"}}
+
 func TestLookupAgent(t *testing.T) {
-	for name := range harnesses {
+	for name := range fixture {
 		t.Run(name, func(t *testing.T) {
-			agent, err := Lookup(name)
+			agent, err := fixture.Lookup(name)
 			if err != nil {
 				t.Fatalf("unexpected error: %v", err)
 			}
@@ -26,43 +29,16 @@ func TestLookupAgent(t *testing.T) {
 }
 
 func TestLookupAgentUnknown(t *testing.T) {
-	_, err := Lookup("bogus")
+	_, err := fixture.Lookup("bogus")
 	if !errors.Is(err, errUnknownAgent) {
 		t.Fatalf("err = %v, want %v", err, errUnknownAgent)
 	}
-	// The known list must be derived from the registry, not hardcoded: any
-	// agent in harnesses[] has to appear in the failure message for the hint to
+	// The known list must be derived from the registry, not hardcoded: every
+	// registered agent has to appear in the failure message for the hint to
 	// stay true.
-	for name := range harnesses {
+	for name := range fixture {
 		if !strings.Contains(err.Error(), name) {
-			t.Fatalf("lookupAgent(bogus) error %q does not mention registered agent %q", err.Error(), name)
-		}
-	}
-}
-
-// Profile settings live here, in the registry, beside the agent they belong
-// to; assets/ holds only the files a profile copies.
-func TestProfileSettings(t *testing.T) {
-	want := map[string]map[string]Profile{
-		"pi": {
-			"default": NewProfile(WithSharedInstructions(), WithModels(
-				Default(ollama.Pinned("qwen3-coder:30b", "06c1097efce0431c2045fe7b2e5108366e43bee1b4603a7aded8f21689e90bca")),
-				ollama.Pinned("muse-glimmer-1.5:latest", "48d59e0e5f2db7772de3d77408f35ee67da3ee92d29a181ff4fed31e64c1e156"),
-				ollama.Pinned("llama3.1:8b", "46e0c10c039e019119339687c3c1757cc81b9da49709a3b3924863ba87ca666e"),
-			)),
-			"ablated": NewProfile(WithModels(Default(ollama.Named("qwen3-coder:30b"))), WithNetwork(network.Ollama)),
-		},
-		"claude": {
-			"default": NewProfile(WithSharedInstructions(), WithoutModelResolution()),
-		},
-	}
-	for name, tmpls := range want {
-		ag, err := Lookup(name)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if !reflect.DeepEqual(ag.Profiles, tmpls) {
-			t.Errorf("%s Profiles = %v, want %v", name, ag.Profiles, tmpls)
+			t.Fatalf("Lookup(bogus) error %q does not mention registered agent %q", err.Error(), name)
 		}
 	}
 }

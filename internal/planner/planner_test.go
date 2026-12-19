@@ -11,7 +11,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/dklassen/isolate/internal/agent"
 	"github.com/dklassen/isolate/internal/container"
 	"github.com/dklassen/isolate/internal/network"
 	"github.com/dklassen/isolate/internal/planner"
@@ -23,14 +22,17 @@ import (
 //
 //nolint:gocognit,gocyclo,cyclop // one flat table: each row is one boundary case, not control flow; the complexity is the cases themselves
 func TestPlan(t *testing.T) {
-	pi, err := agent.Lookup("pi")
+	pi, err := fixtureAgents().Lookup("pi")
 	if err != nil {
 		t.Fatal(err)
 	}
-	claude, err := agent.Lookup("claude")
+	claude, err := fixtureAgents().Lookup("claude")
 	if err != nil {
 		t.Fatal(err)
 	}
+	// The --model each fixture pi profile starts with.
+	piDefault := fixtureDefault
+	piAblated := fixtureAblated
 
 	dir := realTempDir(t)
 	folder := filepath.Join(dir, "folder")
@@ -119,7 +121,7 @@ func TestPlan(t *testing.T) {
 				Env:         []string{ollamaEgress},
 				Mounts:      []container.Mount{{Host: resolvedFolder, Target: "/workspace"}},
 				Memory:      "4g",
-				Command:     []string{"pi", "--model", "ollama/qwen3-coder:30b"},
+				Command:     []string{"pi", "--model", piDefault},
 			}
 			if !reflect.DeepEqual(c, want) {
 				t.Fatalf("spec =\n%+v\nwant\n%+v", c, want)
@@ -157,7 +159,7 @@ func TestPlan(t *testing.T) {
 				{Host: filepath.Join(dir, "sessions"), Target: pi.SessionsDir},
 			},
 			Memory:  "4g",
-			Command: []string{"pi", "--model", "ollama/qwen3-coder:30b"},
+			Command: []string{"pi", "--model", piDefault},
 		},
 	}, {
 		name:    "missing sessions dir is rejected, not created",
@@ -221,7 +223,7 @@ func TestPlan(t *testing.T) {
 			}
 			// The same injected clock must not reuse the dir name: the
 			// random suffix is what keeps concurrent runs apart.
-			again, err := planner.NewForTest(okLookPath, fixedNow, nil, trustedServer(t)).Plan(t.Context(), req)
+			again, err := planner.NewForTest(okLookPath, fixedNow, nil, fixtureAgents(), fixtureServer()).Plan(t.Context(), req)
 			if err != nil {
 				t.Fatalf("second Plan: %v", err)
 			}
@@ -243,17 +245,17 @@ func TestPlan(t *testing.T) {
 			EnvFiles:    []string{secrets},
 			Mounts:      []container.Mount{{Host: resolvedFolder, Target: "/workspace"}},
 			Memory:      "4g",
-			Command:     []string{"pi", "--model", "ollama/qwen3-coder:30b"},
+			Command:     []string{"pi", "--model", piDefault},
 		},
 	}, {
 		name: "model and agent args order the command",
 		req: planner.RunRequest{
 			Folder: folder, Agent: "pi", Network: network.Open.String(), Memory: "4g",
-			Model: "ollama/qwen3-coder:30b", AgentArgs: []string{"--resume", "-x"},
+			Model: piDefault, AgentArgs: []string{"--resume", "-x"},
 		},
 		check: func(t *testing.T, _ planner.RunRequest, c container.Spec) {
 			t.Helper()
-			want := []string{"pi", "--model", "ollama/qwen3-coder:30b", "--resume", "-x"}
+			want := []string{"pi", "--model", piDefault, "--resume", "-x"}
 			if !slices.Equal(c.Command, want) {
 				t.Fatalf("command = %v, want %v", c.Command, want)
 			}
@@ -268,7 +270,7 @@ func TestPlan(t *testing.T) {
 		req:  planner.RunRequest{Folder: folder, Agent: "pi", Network: network.Open.String(), Profile: "ablated"},
 		check: func(t *testing.T, _ planner.RunRequest, c container.Spec) {
 			t.Helper()
-			if want := []string{"pi", "--model", "ollama/qwen3-coder:30b"}; !slices.Equal(c.Command, want) {
+			if want := []string{"pi", "--model", piAblated}; !slices.Equal(c.Command, want) {
 				t.Errorf("command = %v, want %v from pi's ablated profile", c.Command, want)
 			}
 			if c.Network != network.HostOnlyNetwork {
@@ -283,22 +285,11 @@ func TestPlan(t *testing.T) {
 		},
 		check: func(t *testing.T, _ planner.RunRequest, c container.Spec) {
 			t.Helper()
-			if want := []string{"pi", "--model", "ollama/qwen3-coder:30b"}; !slices.Equal(c.Command, want) {
+			if want := []string{"pi", "--model", piAblated}; !slices.Equal(c.Command, want) {
 				t.Errorf("command = %v, want %v from the profile", c.Command, want)
 			}
 			if c.Network != "" {
 				t.Errorf("network = %q, want open (none) from the command line", c.Network)
-			}
-		},
-	}, {
-		name: "cli --model picks another model the profile allows",
-		req: planner.RunRequest{
-			Folder: folder, Agent: "pi", Network: network.Open.String(), Model: "ollama/muse-glimmer-1.5:latest",
-		},
-		check: func(t *testing.T, _ planner.RunRequest, c container.Spec) {
-			t.Helper()
-			if want := []string{"pi", "--model", "ollama/muse-glimmer-1.5:latest"}; !slices.Equal(c.Command, want) {
-				t.Errorf("command = %v, want %v from the command line", c.Command, want)
 			}
 		},
 	}, {
@@ -320,7 +311,7 @@ func TestPlan(t *testing.T) {
 				// The real lookup would make the test depend on the host having container.
 				lookPath = okLookPath
 			}
-			pl, err := planner.NewForTest(lookPath, tt.now, nil, trustedServer(t)).Plan(t.Context(), req)
+			pl, err := planner.NewForTest(lookPath, tt.now, nil, fixtureAgents(), fixtureServer()).Plan(t.Context(), req)
 			if tt.wantErr != nil || tt.wantMsg != "" {
 				if err == nil || (tt.wantErr != nil && !errors.Is(err, tt.wantErr)) {
 					t.Fatalf("err = %v, want it to match %v", err, tt.wantErr)

@@ -27,14 +27,7 @@ type renderedPiProvider struct {
 // pi is told about exactly the models it may run, with what Ollama says
 // they can do, at the address the container reaches Ollama by.
 func TestPiRendersModelsFromOllama(t *testing.T) {
-	pi, err := Lookup("pi")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if pi.Models == nil {
-		t.Fatal("pi has no Models catalog")
-	}
-	data, err := pi.Models.Render("http://host.container.internal:11434", []ollama.Model{
+	data, err := piModels{}.Render("http://host.container.internal:11434", []ollama.Model{
 		{Name: "muse-glimmer-1.5:latest", Capabilities: []ollama.Capability{"completion", ollama.Vision, ollama.Tools, ollama.Thinking}, ContextLength: 262144},
 		{Name: "qwen3-coder:30b", Capabilities: []ollama.Capability{"completion", ollama.Tools}, ContextLength: 262144},
 		{Name: "mystery:1"}, // nothing known: pi's defaults stand
@@ -63,22 +56,9 @@ func TestPiRendersModelsFromOllama(t *testing.T) {
 	}
 }
 
-// pi names an Ollama model by its provider, and reads a --model value back
-// with or without it.
-func TestPiModelRefAndName(t *testing.T) {
-	pi, err := Lookup("pi")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got := pi.Models.Ref("qwen3-coder:30b"); got != "ollama/qwen3-coder:30b" {
-		t.Errorf("Ref = %q, want ollama/qwen3-coder:30b", got)
-	}
-	for ref, want := range map[string]string{
-		"ollama/qwen3-coder:30b": "qwen3-coder:30b",
-		"qwen3-coder:30b":        "qwen3-coder:30b",
-	} {
-		if got := pi.Models.Name(ref); got != want {
-			t.Errorf("Name(%q) = %q, want %q", ref, got, want)
-		}
+// pi's --model takes an Ollama model by its name, as is.
+func TestPiModelRef(t *testing.T) {
+	if got := (piModels{}).Ref("qwen3-coder:30b"); got != "qwen3-coder:30b" {
+		t.Errorf("Ref = %q, want qwen3-coder:30b", got)
 	}
 }
