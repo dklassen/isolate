@@ -188,7 +188,7 @@ func runCmd(rf *runFlags, folder string, agentArgs []string) {
 	// tears the container down when this process or the container CLI dies).
 	agents, err := agent.Builtin()
 	must(err)
-	exitCode, err := runPipeline(context.Background(), planner.New(bundledAssets(), agents, ollama.NewHostClient(os.Getenv)), req, container.NewAppleRuntime, os.Stdout)
+	exitCode, err := runPipeline(context.Background(), planner.New(bundledAssets(), agents, ollama.NewClient(os.Getenv)), req, container.NewAppleRuntime, os.Stdout)
 	must(err)
 	if exitCode != 0 {
 		os.Exit(exitCode)

@@ -37,6 +37,16 @@ func fakeServer(t *testing.T) *httptest.Server {
 	return srv
 }
 
+// ollamaHost is an environment whose OLLAMA_HOST is url.
+func ollamaHost(url string) func(string) string {
+	return func(k string) string {
+		if k == "OLLAMA_HOST" {
+			return url
+		}
+		return ""
+	}
+}
+
 func modelNamed(t *testing.T, models []ollama.Model, name string) ollama.Model {
 	t.Helper()
 	i := slices.IndexFunc(models, func(m ollama.Model) bool { return m.Name == name })
@@ -48,7 +58,7 @@ func modelNamed(t *testing.T, models []ollama.Model, name string) ollama.Model {
 
 func TestClientListsInstalledModels(t *testing.T) {
 	srv := fakeServer(t)
-	models, err := ollama.NewClient(srv.URL, srv.Client()).Models(context.Background())
+	models, err := ollama.NewClient(ollamaHost(srv.URL)).Models(context.Background())
 	if err != nil {
 		t.Fatalf("Models: %v", err)
 	}
@@ -72,7 +82,7 @@ func TestClientListsInstalledModels(t *testing.T) {
 // what the server will truncate at. Otherwise the model's own maximum.
 func TestClientReportsContextLength(t *testing.T) {
 	srv := fakeServer(t)
-	models, err := ollama.NewClient(srv.URL, srv.Client()).Models(context.Background())
+	models, err := ollama.NewClient(ollamaHost(srv.URL)).Models(context.Background())
 	if err != nil {
 		t.Fatalf("Models: %v", err)
 	}
@@ -91,7 +101,7 @@ func TestClientReportsUnreachableServer(t *testing.T) {
 	srv := httptest.NewServer(http.NotFoundHandler())
 	url := srv.URL
 	srv.Close()
-	_, err := ollama.NewClient(url, http.DefaultClient).Models(context.Background())
+	_, err := ollama.NewClient(ollamaHost(url)).Models(context.Background())
 	if !errors.Is(err, ollama.ErrUnreachable) {
 		t.Fatalf("err = %v, want ErrUnreachable", err)
 	}
@@ -102,7 +112,7 @@ func TestClientReportsServerError(t *testing.T) {
 		http.Error(w, "boom", http.StatusInternalServerError)
 	}))
 	t.Cleanup(srv.Close)
-	_, err := ollama.NewClient(srv.URL, srv.Client()).Models(context.Background())
+	_, err := ollama.NewClient(ollamaHost(srv.URL)).Models(context.Background())
 	if !errors.Is(err, ollama.ErrUnreachable) {
 		t.Fatalf("err = %v, want ErrUnreachable", err)
 	}
@@ -130,25 +140,6 @@ func TestBaseURL(t *testing.T) {
 		if got != want {
 			t.Errorf("OLLAMA_HOST=%q: BaseURL = %q, want %q", host, got, want)
 		}
-	}
-}
-
-// The host's client finds its server where OLLAMA_HOST says, with the
-// package's own defaults for everything else.
-func TestNewHostClientUsesOllamaHost(t *testing.T) {
-	srv := fakeServer(t)
-	client := ollama.NewHostClient(func(k string) string {
-		if k == "OLLAMA_HOST" {
-			return srv.URL
-		}
-		return ""
-	})
-	models, err := client.Models(context.Background())
-	if err != nil {
-		t.Fatalf("Models: %v", err)
-	}
-	if len(models) != 3 {
-		t.Errorf("models = %q, want the fake server's 3", names(models))
 	}
 }
 

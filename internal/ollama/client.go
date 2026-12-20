@@ -25,28 +25,17 @@ const Port = 11434
 // fails the caller instead of stalling it.
 const DefaultTimeout = 10 * time.Second
 
-// Doer sends an HTTP request; *http.Client is one.
-type Doer interface {
-	Do(req *http.Request) (*http.Response, error)
-}
-
 // Client is the Catalog of the Ollama server at its base URL, asked over
-// Ollama's native API.
+// Ollama's native API. Build one with NewClient.
 type Client struct {
 	base string
-	http Doer
+	http *http.Client
 }
 
-// NewClient returns the Catalog of the server at base (e.g.
-// "http://127.0.0.1:11434"), asked through doer.
-func NewClient(base string, doer Doer) *Client {
-	return &Client{base: strings.TrimSuffix(base, "/"), http: doer}
-}
-
-// NewHostClient is the Catalog of the server Ollama's own CLI would talk to,
+// NewClient is the Catalog of the server Ollama's own CLI would talk to,
 // found through getenv (see BaseURL), with DefaultTimeout on each request.
-func NewHostClient(getenv func(string) string) *Client {
-	return NewClient(BaseURL(getenv), &http.Client{Timeout: DefaultTimeout})
+func NewClient(getenv func(string) string) *Client {
+	return &Client{base: BaseURL(getenv), http: &http.Client{Timeout: DefaultTimeout}}
 }
 
 // Endpoint is the base URL of the Ollama server reached as host on Port, e.g.
