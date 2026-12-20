@@ -14,19 +14,17 @@ import (
 
 // wantProfiles is every bundled profile and its exact file list: a
 // positive list, so credentials (pi's auth.json, claude's .credentials.json),
-// runtime state, or a models.json among the initial files can't slip in
-// unnoticed.
+// runtime state, or a static models.json can't slip in unnoticed: pi's
+// models.json is written each run from the profile's model allowlist.
 var wantProfiles = map[string][]string{
 	"agents/pi/profiles/default": {
 		"initial/agent/settings.json",
 		"managed/agent/APPEND_SYSTEM.md",
-		"managed/agent/models.json",
 	},
 	// No APPEND_SYSTEM.md, and no WithSharedInstructions in its agent's
 	// Profiles: the ablated model never sees isolate's instructions.
 	"agents/pi/profiles/ablated": {
 		"initial/agent/settings.json",
-		"managed/agent/models.json",
 	},
 	// No .credentials.json or .claude.json: each folder logs in once and
 	// claude writes both itself. A shipped copy would share one login, and
@@ -55,7 +53,8 @@ func TestProfilesHoldExactlyTheirFiles(t *testing.T) {
 	}
 }
 
-func TestProfileSettingsDeclareNoPackages(t *testing.T) {
+// A profile's initial settings leave alone what isolate decides elsewhere.
+func TestProfileSettingsDeclareNothingIsolateOwns(t *testing.T) {
 	assets := bundledAssets()
 	for tmpl := range wantProfiles {
 		data, err := iofs.ReadFile(assets, path.Join(tmpl, "initial/agent/settings.json"))
@@ -69,10 +68,14 @@ func TestProfileSettingsDeclareNoPackages(t *testing.T) {
 		if err := json.Unmarshal(data, &settings); err != nil {
 			t.Fatalf("%s settings.json: %v", tmpl, err)
 		}
-		// pi installs declared packages into the store at startup, outside
-		// the image's lockfile.
-		if _, ok := settings["packages"]; ok {
-			t.Errorf("%s settings.json declares packages", tmpl)
+		for key, why := range map[string]string{
+			"packages":        "pi would install them outside the image's lockfile",
+			"defaultModel":    "the start model is the profile's Default in internal/agent",
+			"defaultProvider": "the start model is the profile's Default in internal/agent",
+		} {
+			if _, ok := settings[key]; ok {
+				t.Errorf("%s settings.json sets %s: %s", tmpl, key, why)
+			}
 		}
 	}
 }
@@ -110,9 +113,13 @@ func TestProfileDirsMatchAgentRegistry(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	agents, err := agent.Builtin()
+	if err != nil {
+		t.Fatal(err)
+	}
 	var registered []string
 	for _, dir := range agentDirs {
-		ag, err := agent.Lookup(path.Base(dir))
+		ag, err := agents.Lookup(path.Base(dir))
 		if err != nil {
 			t.Fatal(err)
 		}

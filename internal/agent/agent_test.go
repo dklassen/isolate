@@ -2,17 +2,21 @@ package agent
 
 import (
 	"errors"
-	"maps"
+	"reflect"
 	"strings"
 	"testing"
 
 	"github.com/dklassen/isolate/internal/network"
+	"github.com/dklassen/isolate/internal/ollama"
 )
 
+// fixture is a registry of two agents, independent of isolate's own.
+var fixture = Harnesses{"a": {Name: "a"}, "b": {Name: "b"}}
+
 func TestLookupAgent(t *testing.T) {
-	for name := range harnesses {
+	for name := range fixture {
 		t.Run(name, func(t *testing.T) {
-			agent, err := Lookup(name)
+			agent, err := fixture.Lookup(name)
 			if err != nil {
 				t.Fatalf("unexpected error: %v", err)
 			}
@@ -24,51 +28,33 @@ func TestLookupAgent(t *testing.T) {
 }
 
 func TestLookupAgentUnknown(t *testing.T) {
-	_, err := Lookup("bogus")
+	_, err := fixture.Lookup("bogus")
 	if !errors.Is(err, errUnknownAgent) {
 		t.Fatalf("err = %v, want %v", err, errUnknownAgent)
 	}
-	// The known list must be derived from the registry, not hardcoded: any
-	// agent in harnesses[] has to appear in the failure message for the hint to
+	// The known list must be derived from the registry, not hardcoded: every
+	// registered agent has to appear in the failure message for the hint to
 	// stay true.
-	for name := range harnesses {
+	for name := range fixture {
 		if !strings.Contains(err.Error(), name) {
-			t.Fatalf("lookupAgent(bogus) error %q does not mention registered agent %q", err.Error(), name)
-		}
-	}
-}
-
-// Profile settings live here, in the registry, beside the agent they belong
-// to; assets/ holds only the files a profile copies.
-func TestProfileSettings(t *testing.T) {
-	want := map[string]map[string]Profile{
-		"pi": {
-			"default": NewProfile(WithSharedInstructions()),
-			"ablated": NewProfile(WithModel("ollama/qwen3-coder:30b"), WithNetwork(network.Ollama)),
-		},
-		"claude": {
-			"default": NewProfile(WithSharedInstructions()),
-		},
-	}
-	for name, tmpls := range want {
-		ag, err := Lookup(name)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if !maps.Equal(ag.Profiles, tmpls) {
-			t.Errorf("%s Profiles = %v, want %v", name, ag.Profiles, tmpls)
+			t.Fatalf("Lookup(bogus) error %q does not mention registered agent %q", err.Error(), name)
 		}
 	}
 }
 
 // A profile's settings are what its options say; with none it changes
-// nothing (the agent's own model, the --network default, no isolate
-// instructions), and a later option of the same kind wins.
+// nothing (the --network default, no isolate instructions) and resolves
+// models with an empty allowlist; a later option of the same kind wins.
 func TestNewProfile(t *testing.T) {
 	type settings struct {
-		model   string
-		network network.Mode
-		shared  bool
+		// defaultModel is the Ollama model the run starts with.
+		defaultModel string
+		network      network.Mode
+		shared       bool
+		// skipsModels: the profile opted out of model resolution; by
+		// default a profile resolves its models, and allows none unless
+		// WithModels lists them.
+		skipsModels bool
 	}
 	tests := []struct {
 		name string
@@ -76,10 +62,6 @@ func TestNewProfile(t *testing.T) {
 		want settings
 	}{{
 		name: "no options",
-	}, {
-		name: "model",
-		opts: []ProfileOption{WithModel("m")},
-		want: settings{model: "m"},
 	}, {
 		name: "network",
 		opts: []ProfileOption{WithNetwork(network.Host)},
@@ -90,18 +72,84 @@ func TestNewProfile(t *testing.T) {
 		want: settings{shared: true},
 	}, {
 		name: "all",
-		opts: []ProfileOption{WithModel("m"), WithNetwork(network.Ollama), WithSharedInstructions()},
-		want: settings{model: "m", network: network.Ollama, shared: true},
+		opts: []ProfileOption{WithModels(Default(ollama.Named("a:1"))), WithNetwork(network.Ollama), WithSharedInstructions()},
+		want: settings{defaultModel: "a:1", network: network.Ollama, shared: true},
+	}, {
+		name: "without model resolution",
+		opts: []ProfileOption{WithoutModelResolution()},
+		want: settings{skipsModels: true},
 	}, {
 		name: "the last of a kind wins",
-		opts: []ProfileOption{WithModel("a"), WithNetwork(network.Open), WithModel("b"), WithNetwork(network.Host)},
-		want: settings{model: "b", network: network.Host},
+		opts: []ProfileOption{WithNetwork(network.Open), WithNetwork(network.Host)},
+		want: settings{network: network.Host},
 	}}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			p := NewProfile(tt.opts...)
-			if got := (settings{p.Model(), p.Network(), p.SharedInstructions()}); got != tt.want {
+			p, err := NewProfile(tt.opts...)
+			if err != nil {
+				t.Fatalf("NewProfile: %v", err)
+			}
+			if got := (settings{p.DefaultModel(), p.Network(), p.SharedInstructions(), !p.ResolvesModels()}); got != tt.want {
 				t.Errorf("NewProfile() = %+v, want %+v", got, tt.want)
+			}
+		})
+	}
+}
+
+// The allowlist is every listed rule, the default included, in the order
+// given.
+func TestWithModelsKeepsOrder(t *testing.T) {
+	p, err := NewProfile(WithModels(ollama.Named("a:1"), Default(ollama.Pinned("b:2", "bb")), ollama.Named("c:3")))
+	if err != nil {
+		t.Fatalf("NewProfile: %v", err)
+	}
+	want := []ollama.Rule{ollama.Named("a:1"), ollama.Pinned("b:2", "bb"), ollama.Named("c:3")}
+	if !reflect.DeepEqual(p.Models(), want) {
+		t.Errorf("Models() = %v, want %v", p.Models(), want)
+	}
+}
+
+// Exactly one listed model is the default, wherever it is listed: none or two
+// is an error, returned when the profile is built.
+func TestWithModelsNeedsExactlyOneDefault(t *testing.T) {
+	tests := []struct {
+		name    string
+		entries []Entry
+		want    string // the profile's default model
+		wantErr error
+	}{{
+		name:    "the only model, marked",
+		entries: []Entry{Default(ollama.Named("a:1"))},
+		want:    "a:1",
+	}, {
+		name:    "one marked, listed first",
+		entries: []Entry{Default(ollama.Pinned("a:1", "aa")), ollama.Named("b:2")},
+		want:    "a:1",
+	}, {
+		name:    "one marked, listed last",
+		entries: []Entry{ollama.Named("a:1"), Default(ollama.Named("b:2"))},
+		want:    "b:2",
+	}, {
+		name:    "no models",
+		entries: nil,
+		wantErr: errDefaultModel,
+	}, {
+		name:    "none marked",
+		entries: []Entry{ollama.Named("a:1"), ollama.Named("b:2")},
+		wantErr: errDefaultModel,
+	}, {
+		name:    "two marked",
+		entries: []Entry{Default(ollama.Named("a:1")), Default(ollama.Named("b:2"))},
+		wantErr: errDefaultModel,
+	}}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			p, err := NewProfile(WithModels(tt.entries...))
+			if !errors.Is(err, tt.wantErr) {
+				t.Fatalf("NewProfile() err = %v, wantErr %v", err, tt.wantErr)
+			}
+			if got := p.DefaultModel(); got != tt.want {
+				t.Errorf("DefaultModel() = %q, want %q", got, tt.want)
 			}
 		})
 	}

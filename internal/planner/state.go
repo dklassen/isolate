@@ -122,12 +122,9 @@ func resolveProfile(ag *agent.Harness, name string) (profile, error) {
 	return profile{name: name, Profile: settings}, nil
 }
 
-// apply fills req's model and network from the profile where the command
-// line left them unset.
+// apply fills req's network from the profile where the command line left it
+// unset. The model is settled by resolveModels.
 func (prof profile) apply(req *RunRequest) {
-	if !req.Set.Model && prof.Model() != "" {
-		req.Model = prof.Model()
-	}
 	if !req.Set.Network && prof.Network() != (network.Mode{}) {
 		req.Network = prof.Network().String()
 	}

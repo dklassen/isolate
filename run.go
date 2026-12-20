@@ -13,8 +13,10 @@ import (
 	"github.com/spf13/cobra"
 	"github.com/spf13/pflag"
 
+	"github.com/dklassen/isolate/internal/agent"
 	"github.com/dklassen/isolate/internal/container"
 	"github.com/dklassen/isolate/internal/network"
+	"github.com/dklassen/isolate/internal/ollama"
 	"github.com/dklassen/isolate/internal/planner"
 )
 
@@ -57,7 +59,7 @@ func newRunFlags(fs *pflag.FlagSet) *runFlags {
 		fs:           fs,
 		profile:      fs.String(flagProfile, "", "Agent profile to run: its model, network and the files its per-folder store is built from (internal/agent; empty means \"default\"); --model and --network override it"),
 		agent:        fs.String(flagAgent, "pi", "Which agent to run inside the container (pi, claude)"),
-		model:        fs.String(flagModel, "", "Model passed to the agent as --model (e.g. ollama/qwen3-coder:30b for pi); empty uses the agent's configured default"),
+		model:        fs.String(flagModel, "", "Model passed to the agent as --model: an Ollama model name (e.g. qwen3-coder:30b) for a profile with a model allowlist, which must allow it; empty uses the profile's default model"),
 		network:      fs.String(flagNetwork, network.Ollama.String(), "Network access: "+networkHelp()),
 		config:       fs.String(flagConfig, "", "Path to an existing host config directory, live-mounted read-write as the agent's config directory (session history, installed extensions, and other runtime writes persist back to this directory)"),
 		configFile:   fs.String(flagConfigFile, "", "Path to a single host config file, live-mounted read-write as the agent's top-level config file (only supported by agents that have one, e.g. claude's .claude.json)"),
@@ -77,10 +79,7 @@ func newRunFlags(fs *pflag.FlagSet) *runFlags {
 func buildRequest(rf *runFlags, folder string, agentArgs []string) (planner.RunRequest, error) { //nolint:unparam // the error is always nil today; the RFC-1 interface reserves it for request validation a later RFC may add
 	var set planner.RunRequestSet
 	rf.fs.Visit(func(f *pflag.Flag) {
-		switch f.Name {
-		case flagModel:
-			set.Model = true
-		case flagNetwork:
+		if f.Name == flagNetwork {
 			set.Network = true
 		}
 	})
@@ -137,11 +136,11 @@ func splitAgentArgs(cmd *cobra.Command, args []string) (positional, agentArgs []
 // runPipeline resolves req, checks the runtime, then runs the spec, writing
 // the sandbox banner to out. It returns the container's exit code when the
 // agent ran (err nil), or a fully formed error to exit 1 on; exitCode is
-// only meaningful when err is nil. ctx bounds Check and Run; if it is
-// canceled, the cancellation itself is the error, not the killed container's
+// only meaningful when err is nil. ctx bounds Plan, Check and Run; if
+// it is canceled, the cancellation itself is the error, not the killed container's
 // exit status.
 func runPipeline(ctx context.Context, p planner.Planner, req planner.RunRequest, newRuntime func(string) container.Runtime, out io.Writer) (exitCode int, err error) {
-	pl, err := p.Plan(req)
+	pl, err := p.Plan(ctx, req)
 	if err != nil {
 		return 1, err //nolint:wrapcheck // deliberate pass-through of a user-facing error
 	}
@@ -154,15 +153,18 @@ func runPipeline(ctx context.Context, p planner.Planner, req planner.RunRequest,
 	fmt.Fprintln(out, "--- Container Sandbox Active ---")
 	fmt.Fprintf(out, "Isolating to: %s\n", pl.AbsTarget)
 	fmt.Fprintf(out, "Network: %s\n", pl.Network)
-	if pl.StateDir != "" {
-		fmt.Fprintf(out, "Agent state: %s\n", pl.StateDir)
-	}
-	if pl.RunLogDir != "" {
-		fmt.Fprintf(out, "Firewall log: %s\n", pl.RunLogDir)
-	}
+	fmt.Fprintf(out, "Models: %d\n", len(pl.Models))
+	fmt.Fprintf(out, "Agent state: %s\n", pl.StateDir)
+	fmt.Fprintf(out, "Firewall log: %s\n", pl.RunLogDir)
 
-	runErr := runtime.Run(ctx, pl.Spec)
+	return exitStatus(ctx, runtime.Run(ctx, pl.Spec))
+}
 
+// exitStatus is what isolate exits with after the container ran with
+// runErr: the agent's own exit code, or an error to exit 1 on. A canceled
+// ctx wins: exec.CommandContext reports a killed container as an
+// *exec.ExitError, which must not pass for the agent's own status.
+func exitStatus(ctx context.Context, runErr error) (int, error) {
 	if ctxErr := ctx.Err(); ctxErr != nil {
 		// Returned as-is so errors.Is(err, context.Canceled) works.
 		return 1, ctxErr //nolint:wrapcheck // cancellation must stay matchable with errors.Is
@@ -172,7 +174,7 @@ func runPipeline(ctx context.Context, p planner.Planner, req planner.RunRequest,
 	}
 	if runErr != nil {
 		// Run's errors are host-state messages for the user.
-		return 1, runErr //nolint:wrapcheck // deliberate pass-through of a user-facing error
+		return 1, runErr
 	}
 	return 0, nil
 }
@@ -184,7 +186,9 @@ func runCmd(rf *runFlags, folder string, agentArgs []string) {
 	// context.Background: signals stay at their default disposition until
 	// the signal-handling RFC decides shutdown policy (the daemon already
 	// tears the container down when this process or the container CLI dies).
-	exitCode, err := runPipeline(context.Background(), planner.New(bundledAssets()), req, container.NewAppleRuntime, os.Stdout)
+	agents, err := agent.Builtin()
+	must(err)
+	exitCode, err := runPipeline(context.Background(), planner.New(bundledAssets(), agents, ollama.NewClient(os.Getenv)), req, container.NewAppleRuntime, os.Stdout)
 	must(err)
 	if exitCode != 0 {
 		os.Exit(exitCode)
