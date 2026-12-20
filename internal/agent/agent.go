@@ -17,8 +17,8 @@ var (
 	// errDefaultModel is a WithModels list without exactly one rule marked
 	// Default.
 	errDefaultModel = errors.New("WithModels: want exactly one rule marked Default")
-	// errModelRule is a WithModels entry that is no rule isolate knows.
-	errModelRule = errors.New("WithModels: unknown rule")
+	// errEntry is a WithModels entry that is no rule isolate knows.
+	errEntry = errors.New("WithModels: unknown entry")
 )
 
 // Harness describes how isolate runs a coding agent inside the container: its
@@ -87,9 +87,9 @@ func NewProfile(opts ...ProfileOption) (Profile, error) {
 	return p, nil
 }
 
-// ModelRule is one entry of WithModels: an ollama.Rule, or one marked as the
-// profile's default with Default.
-type ModelRule interface {
+// Entry is one model in a WithModels list: an ollama.Rule, or one marked as
+// the profile's default with Default.
+type Entry interface {
 	Name() string
 	Digest() string
 }
@@ -109,19 +109,19 @@ func Default(rule ollama.Rule) DefaultModel { return DefaultModel{rule} }
 // a model that is not one of them. Pin a trusted profile's models with
 // ollama.Pinned. Exactly one rule must be marked Default; otherwise
 // NewProfile fails with errDefaultModel.
-func WithModels(rules ...ModelRule) ProfileOption {
+func WithModels(entries ...Entry) ProfileOption {
 	return func(p *Profile) error {
-		allowed := make([]ollama.Rule, len(rules))
+		allowed := make([]ollama.Rule, len(entries))
 		var defaults []ollama.Rule
-		for i, r := range rules {
-			switch r := r.(type) {
+		for i, e := range entries {
+			switch e := e.(type) {
 			case DefaultModel:
-				allowed[i] = r.Rule
-				defaults = append(defaults, r.Rule)
+				allowed[i] = e.Rule
+				defaults = append(defaults, e.Rule)
 			case ollama.Rule:
-				allowed[i] = r
+				allowed[i] = e
 			default:
-				return fmt.Errorf("%w: %T is neither an ollama.Rule nor a Default", errModelRule, r)
+				return fmt.Errorf("%w: %T is neither an ollama.Rule nor a Default", errEntry, e)
 			}
 		}
 		if len(defaults) != 1 {

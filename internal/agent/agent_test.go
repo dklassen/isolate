@@ -114,37 +114,37 @@ func TestWithModelsKeepsOrder(t *testing.T) {
 func TestWithModelsNeedsExactlyOneDefault(t *testing.T) {
 	tests := []struct {
 		name    string
-		rules   []ModelRule
+		entries []Entry
 		want    string // the profile's default model
 		wantErr error
 	}{{
-		name:  "the only model, marked",
-		rules: []ModelRule{Default(ollama.Named("a:1"))},
-		want:  "a:1",
+		name:    "the only model, marked",
+		entries: []Entry{Default(ollama.Named("a:1"))},
+		want:    "a:1",
 	}, {
-		name:  "one marked, listed first",
-		rules: []ModelRule{Default(ollama.Pinned("a:1", "aa")), ollama.Named("b:2")},
-		want:  "a:1",
+		name:    "one marked, listed first",
+		entries: []Entry{Default(ollama.Pinned("a:1", "aa")), ollama.Named("b:2")},
+		want:    "a:1",
 	}, {
-		name:  "one marked, listed last",
-		rules: []ModelRule{ollama.Named("a:1"), Default(ollama.Named("b:2"))},
-		want:  "b:2",
+		name:    "one marked, listed last",
+		entries: []Entry{ollama.Named("a:1"), Default(ollama.Named("b:2"))},
+		want:    "b:2",
 	}, {
 		name:    "no models",
-		rules:   nil,
+		entries: nil,
 		wantErr: errDefaultModel,
 	}, {
 		name:    "none marked",
-		rules:   []ModelRule{ollama.Named("a:1"), ollama.Named("b:2")},
+		entries: []Entry{ollama.Named("a:1"), ollama.Named("b:2")},
 		wantErr: errDefaultModel,
 	}, {
 		name:    "two marked",
-		rules:   []ModelRule{Default(ollama.Named("a:1")), Default(ollama.Named("b:2"))},
+		entries: []Entry{Default(ollama.Named("a:1")), Default(ollama.Named("b:2"))},
 		wantErr: errDefaultModel,
 	}}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			p, err := NewProfile(WithModels(tt.rules...))
+			p, err := NewProfile(WithModels(tt.entries...))
 			if !errors.Is(err, tt.wantErr) {
 				t.Fatalf("NewProfile() err = %v, wantErr %v", err, tt.wantErr)
 			}
