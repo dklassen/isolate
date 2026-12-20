@@ -2,7 +2,6 @@ package agent
 
 import (
 	"errors"
-	"fmt"
 	"reflect"
 	"strings"
 	"testing"
@@ -72,10 +71,6 @@ func TestNewProfile(t *testing.T) {
 		opts: []ProfileOption{WithSharedInstructions()},
 		want: settings{shared: true},
 	}, {
-		name: "models: the marked default, wherever it is listed",
-		opts: []ProfileOption{WithModels(ollama.Named("a:1"), Default(ollama.Named("b:2")), ollama.Named("c:3"))},
-		want: settings{defaultModel: "b:2"},
-	}, {
 		name: "all",
 		opts: []ProfileOption{WithModels(Default(ollama.Named("a:1"))), WithNetwork(network.Ollama), WithSharedInstructions()},
 		want: settings{defaultModel: "a:1", network: network.Ollama, shared: true},
@@ -90,7 +85,10 @@ func TestNewProfile(t *testing.T) {
 	}}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			p := NewProfile(tt.opts...)
+			p, err := NewProfile(tt.opts...)
+			if err != nil {
+				t.Fatalf("NewProfile: %v", err)
+			}
 			if got := (settings{p.DefaultModel(), p.Network(), p.SharedInstructions(), !p.ResolvesModels()}); got != tt.want {
 				t.Errorf("NewProfile() = %+v, want %+v", got, tt.want)
 			}
@@ -101,31 +99,58 @@ func TestNewProfile(t *testing.T) {
 // The allowlist is every listed rule, the default included, in the order
 // given.
 func TestWithModelsKeepsOrder(t *testing.T) {
-	p := NewProfile(WithModels(ollama.Named("a:1"), Default(ollama.Pinned("b:2", "bb")), ollama.Named("c:3")))
+	p, err := NewProfile(WithModels(ollama.Named("a:1"), Default(ollama.Pinned("b:2", "bb")), ollama.Named("c:3")))
+	if err != nil {
+		t.Fatalf("NewProfile: %v", err)
+	}
 	want := []ollama.Rule{ollama.Named("a:1"), ollama.Pinned("b:2", "bb"), ollama.Named("c:3")}
 	if !reflect.DeepEqual(p.Models(), want) {
 		t.Errorf("Models() = %v, want %v", p.Models(), want)
 	}
 }
 
-// Exactly one listed model is the default: none or two is a registry
-// mistake, caught when the registry is built.
+// Exactly one listed model is the default, wherever it is listed: none or two
+// is an error, returned when the profile is built.
 func TestWithModelsNeedsExactlyOneDefault(t *testing.T) {
-	for name, rules := range map[string][]ModelRule{
-		"none": {ollama.Named("a:1"), ollama.Named("b:2")},
-		"two":  {Default(ollama.Named("a:1")), Default(ollama.Named("b:2"))},
-	} {
-		t.Run(name, func(t *testing.T) {
-			defer func() {
-				r := recover()
-				if r == nil {
-					t.Fatal("WithModels did not panic")
-				}
-				if msg := fmt.Sprint(r); !strings.Contains(msg, "exactly one") {
-					t.Errorf("panic = %q, want it to say exactly one default", msg)
-				}
-			}()
-			WithModels(rules...)
+	tests := []struct {
+		name    string
+		rules   []ModelRule
+		want    string // the profile's default model
+		wantErr error
+	}{{
+		name:  "the only model, marked",
+		rules: []ModelRule{Default(ollama.Named("a:1"))},
+		want:  "a:1",
+	}, {
+		name:  "one marked, listed first",
+		rules: []ModelRule{Default(ollama.Pinned("a:1", "aa")), ollama.Named("b:2")},
+		want:  "a:1",
+	}, {
+		name:  "one marked, listed last",
+		rules: []ModelRule{ollama.Named("a:1"), Default(ollama.Named("b:2"))},
+		want:  "b:2",
+	}, {
+		name:    "no models",
+		rules:   nil,
+		wantErr: errDefaultModel,
+	}, {
+		name:    "none marked",
+		rules:   []ModelRule{ollama.Named("a:1"), ollama.Named("b:2")},
+		wantErr: errDefaultModel,
+	}, {
+		name:    "two marked",
+		rules:   []ModelRule{Default(ollama.Named("a:1")), Default(ollama.Named("b:2"))},
+		wantErr: errDefaultModel,
+	}}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			p, err := NewProfile(WithModels(tt.rules...))
+			if !errors.Is(err, tt.wantErr) {
+				t.Fatalf("NewProfile() err = %v, wantErr %v", err, tt.wantErr)
+			}
+			if got := p.DefaultModel(); got != tt.want {
+				t.Errorf("DefaultModel() = %q, want %q", got, tt.want)
+			}
 		})
 	}
 }

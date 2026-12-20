@@ -66,19 +66,26 @@ func pipelinePlanner(t *testing.T) (pl planner.Planner, bin string) {
 		t.Fatalf("chmod fake container: %v", err)
 	}
 	t.Setenv("PATH", binDir)
-	return planner.New(nil, pipelineAgents(), pipelineOllama), bin
+	return planner.New(nil, pipelineAgents(t), pipelineOllama), bin
 }
 
 // pipelineAgents is pi as isolate defines it, with a profile of the tests'
 // own: two allowed models, so the banner's count is the tests' to know.
-func pipelineAgents() agent.Harnesses {
-	pi := *agent.Builtin()["pi"]
-	pi.Profiles = map[string]agent.Profile{
-		"default": agent.NewProfile(agent.WithModels(
-			agent.Default(ollama.Named("test-model:1")),
-			ollama.Named("test-other:1"),
-		)),
+func pipelineAgents(t *testing.T) agent.Harnesses {
+	t.Helper()
+	builtin, err := agent.Builtin()
+	if err != nil {
+		t.Fatal(err)
 	}
+	def, err := agent.NewProfile(agent.WithModels(
+		agent.Default(ollama.Named("test-model:1")),
+		ollama.Named("test-other:1"),
+	))
+	if err != nil {
+		t.Fatal(err)
+	}
+	pi := *builtin["pi"]
+	pi.Profiles = map[string]agent.Profile{"default": def}
 	return agent.Harnesses{"pi": &pi}
 }
 

@@ -22,11 +22,11 @@ import (
 //
 //nolint:gocognit,gocyclo,cyclop // one flat table: each row is one boundary case, not control flow; the complexity is the cases themselves
 func TestPlan(t *testing.T) {
-	pi, err := fixtureAgents().Lookup("pi")
+	pi, err := fixtureAgents(t).Lookup("pi")
 	if err != nil {
 		t.Fatal(err)
 	}
-	claude, err := fixtureAgents().Lookup("claude")
+	claude, err := fixtureAgents(t).Lookup("claude")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -223,7 +223,7 @@ func TestPlan(t *testing.T) {
 			}
 			// The same injected clock must not reuse the dir name: the
 			// random suffix is what keeps concurrent runs apart.
-			again, err := planner.NewForTest(okLookPath, fixedNow, nil, fixtureAgents(), fixtureServer()).Plan(t.Context(), req)
+			again, err := planner.NewForTest(okLookPath, fixedNow, nil, fixtureAgents(t), fixtureServer()).Plan(t.Context(), req)
 			if err != nil {
 				t.Fatalf("second Plan: %v", err)
 			}
@@ -311,7 +311,7 @@ func TestPlan(t *testing.T) {
 				// The real lookup would make the test depend on the host having container.
 				lookPath = okLookPath
 			}
-			pl, err := planner.NewForTest(lookPath, tt.now, nil, fixtureAgents(), fixtureServer()).Plan(t.Context(), req)
+			pl, err := planner.NewForTest(lookPath, tt.now, nil, fixtureAgents(t), fixtureServer()).Plan(t.Context(), req)
 			if tt.wantErr != nil || tt.wantMsg != "" {
 				if err == nil || (tt.wantErr != nil && !errors.Is(err, tt.wantErr)) {
 					t.Fatalf("err = %v, want it to match %v", err, tt.wantErr)

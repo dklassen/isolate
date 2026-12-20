@@ -28,7 +28,7 @@ func planWithCatalog(t *testing.T, catalog ollama.Catalog, req planner.RunReques
 	okLookPath := func(string) (string, error) { return "/usr/bin/container", nil }
 	req.Agent = "pi"
 	req.Network = "open"
-	return planner.NewForTest(okLookPath, nil, stateAssets(), fixtureAgents(), catalog).Plan(t.Context(), req) //nolint:wrapcheck // test helper
+	return planner.NewForTest(okLookPath, nil, stateAssets(), fixtureAgents(t), catalog).Plan(t.Context(), req) //nolint:wrapcheck // test helper
 }
 
 // storeModelIDs reads the model IDs from the models.json written to the
@@ -170,7 +170,7 @@ func TestPlanPassesContextToOllama(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 	okLookPath := func(string) (string, error) { return "/usr/bin/container", nil }
-	_, err := planner.NewForTest(okLookPath, nil, stateAssets(), fixtureAgents(), ctxCatalog{fixtureServer()}).
+	_, err := planner.NewForTest(okLookPath, nil, stateAssets(), fixtureAgents(t), ctxCatalog{fixtureServer()}).
 		Plan(ctx, planner.RunRequest{Folder: folder, Agent: "pi", Network: "open"})
 	if !errors.Is(err, context.Canceled) {
 		t.Fatalf("err = %v, want context.Canceled", err)
@@ -183,7 +183,7 @@ func TestPlanPassesContextToOllama(t *testing.T) {
 func TestPlanSkipsModelResolutionWhenProfileOptsOut(t *testing.T) {
 	stateEnv(t)
 	okLookPath := func(string) (string, error) { return "/usr/bin/container", nil }
-	pl, err := planner.NewForTest(okLookPath, nil, nil, fixtureAgents(), fakeCatalog{err: ollama.ErrUnreachable}).
+	pl, err := planner.NewForTest(okLookPath, nil, nil, fixtureAgents(t), fakeCatalog{err: ollama.ErrUnreachable}).
 		Plan(t.Context(), planner.RunRequest{Folder: folderIn(t), Agent: "claude", Network: "open"})
 	if err != nil {
 		t.Fatalf("Plan: %v", err)
@@ -235,7 +235,7 @@ func TestPlanPassesModelThroughWhenResolutionSkipped(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			stateEnv(t)
-			pl, err := planner.NewForTest(okLookPath, nil, nil, fixtureAgents(), fakeCatalog{err: ollama.ErrUnreachable}).Plan(t.Context(), planner.RunRequest{
+			pl, err := planner.NewForTest(okLookPath, nil, nil, fixtureAgents(t), fakeCatalog{err: ollama.ErrUnreachable}).Plan(t.Context(), planner.RunRequest{
 				Folder: folderIn(t), Agent: "claude", Network: "open",
 				Model: tt.model,
 			})
@@ -270,7 +270,7 @@ func (prefixingCatalog) Ref(name string) string { return "local:" + name }
 // an agent with its own --model form needs no planner change.
 func TestPlanNamesTheModelThroughTheAgentCatalog(t *testing.T) {
 	stateEnv(t)
-	agents := fixtureAgents()
+	agents := fixtureAgents(t)
 	pi := *agents["pi"]
 	pi.Models = prefixingCatalog{pi.Models}
 	agents["pi"] = &pi

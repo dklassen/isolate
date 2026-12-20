@@ -113,9 +113,13 @@ func TestProfileDirsMatchAgentRegistry(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	agents, err := agent.Builtin()
+	if err != nil {
+		t.Fatal(err)
+	}
 	var registered []string
 	for _, dir := range agentDirs {
-		ag, err := agent.Builtin().Lookup(path.Base(dir))
+		ag, err := agents.Lookup(path.Base(dir))
 		if err != nil {
 			t.Fatal(err)
 		}

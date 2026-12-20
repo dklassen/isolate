@@ -2,6 +2,7 @@ package planner_test
 
 import (
 	"slices"
+	"testing"
 
 	"github.com/dklassen/isolate/internal/agent"
 	"github.com/dklassen/isolate/internal/network"
@@ -26,21 +27,35 @@ const (
 // fixtureAgents is a registry of pi and claude as isolate defines them (their
 // paths, catalogs and dispatch names are the agents' structure), with the
 // tests' own profiles in place of the shipped ones.
-func fixtureAgents() agent.Harnesses {
-	builtin := agent.Builtin()
+func fixtureAgents(t *testing.T) agent.Harnesses {
+	t.Helper()
+	builtin, err := agent.Builtin()
+	if err != nil {
+		t.Fatal(err)
+	}
 	pi := *builtin["pi"]
 	pi.Profiles = map[string]agent.Profile{
-		"default": agent.NewProfile(agent.WithSharedInstructions(), agent.WithModels(
+		"default": profile(t, agent.WithSharedInstructions(), agent.WithModels(
 			agent.Default(ollama.Pinned(fixtureDefault, fixtureDefaultDigest)),
 			ollama.Pinned(fixtureOther, fixtureOtherDigest),
 		)),
-		"ablated": agent.NewProfile(agent.WithModels(agent.Default(ollama.Named(fixtureAblated))), agent.WithNetwork(network.Ollama)),
+		"ablated": profile(t, agent.WithModels(agent.Default(ollama.Named(fixtureAblated))), agent.WithNetwork(network.Ollama)),
 	}
 	claude := *builtin["claude"]
 	claude.Profiles = map[string]agent.Profile{
-		"default": agent.NewProfile(agent.WithSharedInstructions(), agent.WithoutModelResolution()),
+		"default": profile(t, agent.WithSharedInstructions(), agent.WithoutModelResolution()),
 	}
 	return agent.Harnesses{"pi": &pi, "claude": &claude}
+}
+
+// profile is a profile built from opts, failing the test if it can't be.
+func profile(t *testing.T, opts ...agent.ProfileOption) agent.Profile {
+	t.Helper()
+	p, err := agent.NewProfile(opts...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return p
 }
 
 // fixtureServer is an Ollama server with every fixture model, under the
