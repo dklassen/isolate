@@ -125,7 +125,8 @@ type Planner struct {
 	// agents finds the agent a run names.
 	agents agent.Registry
 	// catalog lists the models on the host's Ollama server, to check a
-	// profile's model allowlist against; nil means none can be checked.
+	// profile's model allowlist against. Required: a nil catalog panics on
+	// the first plan of a profile that resolves models.
 	catalog ollama.Catalog
 	// assets holds the files central config stores are built from: each
 	// profile's files and the shared skills and instructions; nil means none.

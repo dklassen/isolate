@@ -171,7 +171,6 @@ func TestRunPipelineRunErrorSurfaced(t *testing.T) {
 	}
 }
 
-// TestRunPipelineCanceledContextSurfacesCancellation locks in that a canceled
 // The agent's own exit status is isolate's: a container that exits non-zero
 // is not an isolate error.
 func TestRunPipelinePassesThroughExitCode(t *testing.T) {
@@ -193,6 +192,7 @@ func TestRunPipelinePassesThroughExitCode(t *testing.T) {
 	}
 }
 
+// TestRunPipelineCanceledContextSurfacesCancellation locks in that a canceled
 // ctx beats the *exec.ExitError mapping: exec.CommandContext reports a killed
 // container as an *exec.ExitError, which must not surface as the killed
 // process's exit status.

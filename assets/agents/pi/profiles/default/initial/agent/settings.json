@@ -1,7 +1,5 @@
 {
   "lastChangelogVersion": "1.7.0",
-  "defaultProvider": "ollama",
-  "defaultModel": "qwen4:35b-a3b",
   "theme": "dark",
   "hideThinkingBlock": false,
   "extensions": [

@@ -53,7 +53,8 @@ func TestProfilesHoldExactlyTheirFiles(t *testing.T) {
 	}
 }
 
-func TestProfileSettingsDeclareNoPackages(t *testing.T) {
+// A profile's initial settings leave alone what isolate decides elsewhere.
+func TestProfileSettingsDeclareNothingIsolateOwns(t *testing.T) {
 	assets := bundledAssets()
 	for tmpl := range wantProfiles {
 		data, err := iofs.ReadFile(assets, path.Join(tmpl, "initial/agent/settings.json"))
@@ -67,10 +68,14 @@ func TestProfileSettingsDeclareNoPackages(t *testing.T) {
 		if err := json.Unmarshal(data, &settings); err != nil {
 			t.Fatalf("%s settings.json: %v", tmpl, err)
 		}
-		// pi installs declared packages into the store at startup, outside
-		// the image's lockfile.
-		if _, ok := settings["packages"]; ok {
-			t.Errorf("%s settings.json declares packages", tmpl)
+		for key, why := range map[string]string{
+			"packages":        "pi would install them outside the image's lockfile",
+			"defaultModel":    "the start model is the profile's Default in internal/agent",
+			"defaultProvider": "the start model is the profile's Default in internal/agent",
+		} {
+			if _, ok := settings[key]; ok {
+				t.Errorf("%s settings.json sets %s: %s", tmpl, key, why)
+			}
 		}
 	}
 }
