@@ -65,10 +65,12 @@ func (p Planner) resolveModels(ctx context.Context, ag *agent.Harness, prof prof
 }
 
 // write puts the catalog into the store at stateDir, replacing whatever is
-// there; with no catalog, or no store, there is nothing to write. Like every store write it goes through an os.Root: the agent may
-// have left a link where the file belongs.
+// there; with no catalog there is nothing to write. A catalog always has a
+// store: Plan refuses a profile that resolves models but has none. Like
+// every store write it goes through an os.Root: the agent may have left a
+// link where the file belongs.
 func (m runModels) write(stateDir string) error {
-	if m.file == "" || stateDir == "" {
+	if m.file == "" {
 		return nil
 	}
 	root, err := os.OpenRoot(stateDir)

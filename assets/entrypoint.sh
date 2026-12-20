@@ -20,8 +20,8 @@ if [ -e /proc/net/if_inet6 ]; then
 fi
 install_egress_firewall
 
-# container creates missing parents of mount points (e.g. ~/.pi/agent under
-# --sessions alone) as root. find -xdev still lists the mount points, which
+# container creates missing parents of mount points (e.g. ~/.claude under
+# a projects-only mount) as root. find -xdev still lists the mount points, which
 # can't be chowned, so only paths on the home's own filesystem are changed.
 home_dev=$(stat -c %d /home/agent)
 find /home/agent -xdev -user root | while read -r path; do

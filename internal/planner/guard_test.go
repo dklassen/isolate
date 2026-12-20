@@ -295,56 +295,6 @@ func (o outcome) check(t *testing.T, err error, dataHome, folder string) {
 	}
 }
 
-// Every user-chosen host path a run mounts is held to the same rule as the
-// folder, not only <folder>.
-func TestPlanRefusesMountFlagsOverlappingIsolateState(t *testing.T) {
-	for name, tc := range map[string]struct {
-		flag string
-		req  func(t *testing.T, dataHome string) planner.RunRequest
-	}{
-		"--config at isolate's dir": {"--config", func(t *testing.T, d string) planner.RunRequest {
-			t.Helper()
-			return planner.RunRequest{Agent: "pi", Config: mkdir(t, filepath.Join(d, "isolate"))}
-		}},
-		"--config at an ancestor of the data dir": {"--config", func(t *testing.T, d string) planner.RunRequest {
-			t.Helper()
-			mkdir(t, filepath.Join(d, "isolate"))
-			return planner.RunRequest{Agent: "pi", Config: d}
-		}},
-		"--sessions inside a store": {"--sessions", func(t *testing.T, d string) planner.RunRequest {
-			t.Helper()
-			return planner.RunRequest{Agent: "pi", Sessions: mkdir(t, filepath.Join(d, "isolate", "projects", "x-0123", "pi", "default", "sessions"))}
-		}},
-		"--sessions through a link to an ancestor": {"--sessions", func(t *testing.T, d string) planner.RunRequest {
-			t.Helper()
-			mkdir(t, filepath.Join(d, "isolate"))
-			return planner.RunRequest{Agent: "pi", Sessions: symlink(t, d, filepath.Join(t.TempDir(), "s"))}
-		}},
-		"--config-file inside a store": {"--config-file", func(t *testing.T, d string) planner.RunRequest {
-			t.Helper()
-			store := mkdir(t, filepath.Join(d, "isolate", "projects", "x-0123", "claude", "default"))
-			file := filepath.Join(store, ".claude.json")
-			if err := os.WriteFile(file, []byte("{}"), 0o600); err != nil {
-				t.Fatal(err)
-			}
-			return planner.RunRequest{Agent: "claude", Network: "open", ConfigFile: file}
-		}},
-	} {
-		t.Run(name, func(t *testing.T) {
-			dataHome, folder := stateEnv(t)
-			req := tc.req(t, dataHome)
-			req.Folder = folder
-
-			_, err := planWith(t, stateAssets(), req)
-
-			assertRefusedOverlap(t, err, dataHome)
-			if !strings.Contains(err.Error(), tc.flag) {
-				t.Errorf("Plan err = %v, want it to name %s", err, tc.flag)
-			}
-		})
-	}
-}
-
 // On a case-insensitive volume (macOS's default) one dir has many spellings;
 // the guard compares dirs, not spellings.
 func TestPlanRefusesIsolateStateSpelledInAnotherCase(t *testing.T) {

@@ -5,7 +5,7 @@ Runs an AI coding agent ([Claude Code](https://www.npmjs.com/package/@anthropic-
 
 - **One mounted folder** at `/workspace`, the only host path the agent can change.
 - **Persistent config per folder** for the agent (settings, memory, session history), kept
-  outside the folder, or mounted from a directory you choose instead of your real one.
+  outside the folder, never your real one.
 - **Optional secrets file** (e.g. `GH_TOKEN`) passed in via environment variables
 - **Pinned toolchain**: Node, Go, git, `jq`, ssh, `gh`, and both agents with their extensions at
   locked versions.
@@ -41,8 +41,7 @@ dev run:claude <folder>      # run Claude Code, with internet
 
 ```bash
 isolate run <folder> [--profile <name>] [--agent pi|claude] [--model <model>]
-                     [--network ollama|host|open] [--config <dir>] [--config-file <file>]
-                     [--sessions <dir>] [--firewall-log <dir>] [--secrets-file <file>]...
+                     [--network ollama|host|open] [--firewall-log <dir>] [--secrets-file <file>]...
                      [--memory <size>] [-- <agent args>...]
 ```
 
@@ -52,9 +51,6 @@ isolate run <folder> [--profile <name>] [--agent pi|claude] [--model <model>]
 | `--agent`        | `pi` (default) or `claude`                                                        |
 | `--model`        | Passed to the agent as `--model`, e.g. `ollama/qwen3-coder:30b` for pi            |
 | `--network`      | `ollama` (default), `host` or `open`; see [Network modes](#network-modes)         |
-| `--config`       | Host dir mounted read-write as the agent's config dir (`~/.pi`, `~/.claude`); replaces the [agent state](#agent-state) store |
-| `--config-file`  | Host file mounted as claude's `.claude.json` (claude only; must exist)            |
-| `--sessions`     | Existing host dir mounted as pi's session history (pi only)                       |
 | `--firewall-log` | Existing host dir for the firewall's drop logs, one subdir per run; default: isolate's data dir |
 | `--secrets-file` | `key=value` file passed via `container run --env-file`; repeatable                |
 | `--memory`       | VM memory limit, default `4g`; `--memory=` for none                               |
@@ -66,9 +62,8 @@ present (template: [secrets.env.example](assets/env/secrets.env.example)). A rel
 `XDG_DATA_HOME` or `XDG_CONFIG_HOME` is ignored, as the XDG spec requires, by isolate and `dev`
 alike: the defaults apply instead.
 
-A run mounts its whole folder, so `isolate run` refuses a `<folder>`, `--config`, `--config-file`
-or `--sessions` path that contains or is inside `${XDG_DATA_HOME:-~/.local/share}/isolate`, where
-every folder's store lives. isolate creates that directory, if missing, to check against it, and
+A run mounts its whole folder, so `isolate run` refuses a `<folder>` that contains or is inside
+`${XDG_DATA_HOME:-~/.local/share}/isolate`, where every folder's store lives. isolate creates that directory, if missing, to check against it, and
 refuses to run if it can't, e.g. when it is a dangling symlink.
 
 For Claude Code, run `/login` in the first session for each folder; the login persists in that
@@ -76,8 +71,9 @@ folder's [store](#agent-state).
 
 ### Agent state
 
-Without `--config`, the agent's config directory (`~/.pi`, `~/.claude`) is a store kept per
-folder, outside it:
+The agent's config directory (`~/.pi`, `~/.claude`) is always a store kept per folder, outside
+it; no flag mounts another config in its place, so isolate always writes what the profile allows
+(pi's model catalog included):
 
 ```
 ${XDG_DATA_HOME:-~/.local/share}/isolate/projects/<folder name>-<hash>/<agent>/<profile>/
@@ -107,10 +103,6 @@ logging in elsewhere doesn't sign it out. Move a store, never copy one: two copi
 refresh token, and when one refreshes it the other is logged out. Deleting a store doesn't revoke
 its login; do that from your claude.ai account settings.
 
-With `--config`, claude's `~/.claude/projects` is still kept per folder: each run mounts
-`projects/<folder name>-<hash>/claude/default/projects/` over it, so the shared config's own
-`projects/` is hidden, not changed.
-
 ## Profiles
 
 A profile is one way to run an agent. Its settings are set with `NewProfile` options in
@@ -132,9 +124,10 @@ isolate run --profile ablated <folder>
 dev run:profile ablated -- <folder>
 ```
 
-A profile belongs to one agent; a name the agent lacks fails the run. A model a profile names must
-also be listed in its `managed/agent/models.json` (pi). Paths (`--config`, `--secrets-file`, ...)
-are flags only: a profile never names host paths.
+A profile belongs to one agent; a name the agent lacks fails the run. A profile that resolves
+models must ship files: isolate writes its model catalog into its store each run, so a run of
+one without files is refused. Paths (`--secrets-file`, `--firewall-log`) are flags only: a
+profile never names host paths.
 
 ## Network modes
 

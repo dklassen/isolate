@@ -23,9 +23,7 @@ var (
 
 // Harness describes how isolate runs a coding agent inside the container: its
 // exec name (also the dispatch key entrypoint.sh uses to choose a binary)
-// and the container-side paths its config mount flags target. A zero value
-// for ConfigFile or SessionsDir means the agent has no such mount point,
-// and the planner rejects the corresponding flag for that agent.
+// and the container-side paths isolate mounts and writes into.
 type Harness struct {
 	// Name is the agent's exec name, also the dispatch key entrypoint.sh
 	// uses to choose a binary.
@@ -33,12 +31,6 @@ type Harness struct {
 	// ConfigDir is the container-side config directory the config mounts
 	// target.
 	ConfigDir string
-	// ConfigFile is the container-side top-level config file, or "" if the
-	// agent has none.
-	ConfigFile string
-	// SessionsDir is the container-side session-history directory, or "" if
-	// the agent has none.
-	SessionsDir string
 	// SkillsDir is the container-side directory the agent loads skills
 	// from, inside ConfigDir, or "" if the agent has none.
 	SkillsDir string
@@ -238,7 +230,6 @@ func pi(profiles map[string]Profile) *Harness {
 	return &Harness{
 		Name:             "pi",
 		ConfigDir:        agentHome + "/.pi",
-		SessionsDir:      agentHome + "/.pi/agent/sessions",
 		SkillsDir:        agentHome + "/.pi/agent/skills",
 		InstructionsFile: agentHome + "/.pi/agent/AGENTS.md",
 		Models:           piModels{file: agentHome + "/.pi/agent/models.json"},
@@ -249,12 +240,8 @@ func pi(profiles map[string]Profile) *Harness {
 // claude is the claude harness running profiles.
 func claude(profiles map[string]Profile) *Harness {
 	return &Harness{
-		Name:      "claude",
-		ConfigDir: agentHome + "/.claude",
-		// Inside ConfigDir, not claude's usual ~/.claude.json, so the
-		// folder's store holds it with no mount of its own: start.sh sets
-		// CLAUDE_CONFIG_DIR, which moves the file there.
-		ConfigFile:  agentHome + "/.claude/.claude.json",
+		Name:        "claude",
+		ConfigDir:   agentHome + "/.claude",
 		SkillsDir:   agentHome + "/.claude/skills",
 		ProjectsDir: agentHome + "/.claude/projects",
 		// claude reads ~/.claude/CLAUDE.md, never ~/.claude/AGENTS.md: its

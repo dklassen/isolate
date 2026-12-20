@@ -133,7 +133,12 @@ func TestRunCmdRejectsInvalidArgs(t *testing.T) {
 		{"unknown flag before the folder", []string{"--resume", "."}},
 		{"unknown short flag", []string{".", "-x"}},
 		{"single-dash long flag", []string{".", "-agent", "claude"}},
-		{"value flag with no value", []string{".", "--config"}},
+		{"value flag with no value", []string{".", "--memory"}},
+		// Removed: every run's config dir is the folder's store, so no host
+		// config can stand in for it and skip the model catalog.
+		{"removed --config", []string{".", "--config", "dir"}},
+		{"removed --config-file", []string{".", "--config-file", "claude.json"}},
+		{"removed --sessions", []string{".", "--sessions", "dir"}},
 		{"bool flag given a value", []string{".", "--help=maybe"}},
 	}
 	for _, tt := range tests {
