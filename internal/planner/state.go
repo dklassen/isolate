@@ -120,6 +120,8 @@ func (prof profile) apply(req *RunRequest) {
 // storeFiles reports whether ag's profile ships files to build its store
 // from, refusing a profile that resolves models but ships none: its catalog
 // is written into the store, and without one the agent could run any model.
+// This is the early refusal, before Ollama is asked; runModels.write
+// enforces the same invariant at the point of writing.
 func (p Planner) storeFiles(ag *agent.Harness, prof profile) (bool, error) {
 	hasFiles, err := p.hasFiles(ag, prof)
 	if err != nil {
