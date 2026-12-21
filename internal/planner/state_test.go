@@ -178,27 +178,6 @@ func TestPlanStoreKeyFollowsSymlinks(t *testing.T) {
 	}
 }
 
-func TestPlanExplicitConfigBypassesStore(t *testing.T) {
-	dataHome, folder := stateEnv(t)
-	config := t.TempDir()
-
-	pl := mustPlan(t, stateAssets(), planner.RunRequest{Folder: folder, Config: config})
-	if pl.StateDir != "" {
-		t.Errorf("StateDir = %s, want none with an explicit config", pl.StateDir)
-	}
-	if entries, err := os.ReadDir(config); err != nil || len(entries) != 0 {
-		t.Errorf("explicit config holds %v (err %v), want nothing written into it", entries, err)
-	}
-
-	_, err := planWith(t, stateAssets(), planner.RunRequest{Folder: folder, Config: filepath.Join(config, "typo")})
-	if err == nil {
-		t.Error("Plan with a missing explicit config succeeded, want the typo guard")
-	}
-	if _, err := os.Stat(filepath.Join(dataHome, "isolate", "projects")); !errors.Is(err, iofs.ErrNotExist) {
-		t.Errorf("stores exist (err %v), want it never created with an explicit config", err)
-	}
-}
-
 // A profile with no files in the assets builds no store: the fixture holds
 // only pi's.
 func TestPlanProfileWithoutFilesGetsNoStore(t *testing.T) {
@@ -446,6 +425,8 @@ func storeKey(resolvedFolder string) string {
 	return filepath.Base(resolvedFolder) + "-" + hex.EncodeToString(sum[:8])
 }
 
+// A claude profile that ships no files gets no store as its config dir, but
+// its projects dir (memory, transcripts) is still kept per folder.
 func TestPlanClaudeGetsPerFolderProjectsDir(t *testing.T) {
 	dataHome := t.TempDir()
 	t.Setenv("XDG_DATA_HOME", dataHome)
@@ -453,8 +434,6 @@ func TestPlanClaudeGetsPerFolderProjectsDir(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	shared := realTempDir(t)
-	writeFile(t, filepath.Join(shared, "projects", "-workspace", "memory", "MEMORY.md"), "shared\n")
 
 	projectsHost := func(folder string) string {
 		t.Helper()
@@ -470,32 +449,29 @@ func TestPlanClaudeGetsPerFolderProjectsDir(t *testing.T) {
 		if err := os.Mkdir(folder, 0o750); err != nil {
 			t.Fatal(err)
 		}
-		pl := mustPlan(t, claudeAssets(), planner.RunRequest{Folder: folder, Agent: "claude", Config: shared})
+		pl := mustPlan(t, stateAssets(), planner.RunRequest{Folder: folder, Agent: "claude"})
 
 		want := []container.Mount{
 			{Host: pl.AbsTarget, Target: "/workspace"},
-			{Host: shared, Target: claude.ConfigDir},
 			{Host: projectsHost(folder), Target: claude.ProjectsDir},
 		}
 		if !slices.Equal(pl.Spec.Mounts, want) {
-			t.Fatalf("mounts = %v, want %v (projects nested after the shared config)", pl.Spec.Mounts, want)
+			t.Fatalf("mounts = %v, want %v", pl.Spec.Mounts, want)
 		}
-		if info, err := os.Stat(want[2].Host); err != nil || !info.IsDir() {
-			t.Fatalf("projects dir %s not created (err %v)", want[2].Host, err)
+		if info, err := os.Stat(want[1].Host); err != nil || !info.IsDir() {
+			t.Fatalf("projects dir %s not created (err %v)", want[1].Host, err)
 		}
-		hosts = append(hosts, want[2].Host)
+		hosts = append(hosts, want[1].Host)
 	}
 	if hosts[0] == hosts[1] {
 		t.Fatalf("two folders share projects dir %s", hosts[0])
 	}
-	if got := filesUnderDir(t, shared); !slices.Equal(got, []string{"projects/-workspace/memory/MEMORY.md"}) {
-		t.Errorf("shared config holds %q, want it untouched", got)
-	}
 }
 
-// A run without --config mounts the whole store, so the agent can swap its
-// projects dir for a link to any host dir; a later --config run, which mounts
-// only that projects dir, must mount a real dir in the store, not the link.
+// A run whose profile ships files mounts the whole store, so the agent can
+// swap its projects dir for a link to any host dir; a later run whose
+// profile ships none mounts only that projects dir, and must mount a real
+// dir in the store, not the link.
 func TestPlanClaudeProjectsDirReplacesPlantedLink(t *testing.T) {
 	_, folder := stateEnv(t)
 	store := mustPlan(t, claudeAssets(), planner.RunRequest{Folder: folder, Agent: "claude"}).StateDir
@@ -503,7 +479,7 @@ func TestPlanClaudeProjectsDirReplacesPlantedLink(t *testing.T) {
 	projects := filepath.Join(store, "projects")
 	replaceWithSymlink(t, projects, outside)
 
-	pl := mustPlan(t, claudeAssets(), planner.RunRequest{Folder: folder, Agent: "claude", Config: realTempDir(t)})
+	pl := mustPlan(t, stateAssets(), planner.RunRequest{Folder: folder, Agent: "claude"})
 
 	if got := pl.Spec.Mounts[len(pl.Spec.Mounts)-1].Host; got != projects {
 		t.Fatalf("projects mount host = %s, want %s", got, projects)
@@ -601,24 +577,12 @@ func ablatedAssets() fstest.MapFS {
 	return tmpls
 }
 
-// A misspelled profile fails even when an explicit config means the store
-// would not be used.
-func TestPlanUnknownProfileFailsWithExplicitConfig(t *testing.T) {
-	_, folder := stateEnv(t)
-
-	_, err := planWith(t, ablatedAssets(), planner.RunRequest{Folder: folder, Profile: "ablatd", Config: t.TempDir()})
-	if err == nil || !strings.Contains(err.Error(), `"ablatd"`) {
-		t.Fatalf("Plan err = %v, want it to name the unknown profile", err)
-	}
-}
-
 // A plan that fails a later check must not leave a store behind.
 func TestPlanFailingChecksCreateNoState(t *testing.T) {
 	for name, req := range map[string]planner.RunRequest{
 		"missing secrets file":     {SecretsFiles: []string{filepath.Join(t.TempDir(), "missing.env")}},
 		"missing firewall log dir": {FirewallLog: filepath.Join(t.TempDir(), "missing")},
 		"missing container binary": {},
-		"config-file pi lacks":     {ConfigFile: filepath.Join(t.TempDir(), "claude.json")},
 	} {
 		t.Run(name, func(t *testing.T) {
 			dataHome, folder := stateEnv(t)

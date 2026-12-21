@@ -22,10 +22,12 @@ import (
 )
 
 var (
-	errBadMountPath    = errors.New("must not contain ':' or newlines (container's -v mount syntax would misparse it)")
-	errNotDir          = errors.New("is not a directory")
-	errUnsupportedFlag = errors.New("is not supported by agent")
-	errHoldsState      = errors.New("overlaps isolate's own state, which would be mounted into the run; pick a path that neither contains it nor is inside it")
+	errBadMountPath = errors.New("must not contain ':' or newlines (container's -v mount syntax would misparse it)")
+	errNotDir       = errors.New("is not a directory")
+	errHoldsState   = errors.New("overlaps isolate's own state, which would be mounted into the run; pick a path that neither contains it nor is inside it")
+	// errNoStore: a profile that resolves models needs a store to write its
+	// catalog into; without one the agent could fall back to any model.
+	errNoStore = errors.New("resolves models but ships no files to build its store from, so its model catalog can't be written")
 	// errNoContainerBin is what Plan returns when the container CLI is not
 	// installed; must(err) prints this verbatim, matching the fatalf
 	// wording the pre-planner pipeline used.
@@ -52,22 +54,6 @@ type RunRequest struct {
 	// port, behind the firewall), "host" (host only, no internet), or
 	// "open" (internet and host). The flag default is "ollama".
 	Network string
-
-	// Config is an existing host config directory, live-mounted
-	// read-write as the agent's config directory. Unlike Folder, it is
-	// never created: a typo'd path is a planning error, not an empty
-	// config.
-	Config string
-
-	// ConfigFile is a single host config file, live-mounted read-write
-	// as the agent's top-level config file (claude's .claude.json).
-	// Only agents that have one support it.
-	ConfigFile string
-
-	// Sessions is a host directory to live-mount as the agent's session
-	// history, persisting sessions across runs. Only agents with a
-	// separate sessions directory support it; it must already exist.
-	Sessions string
 
 	// FirewallLog is an existing host directory where each run gets its
 	// own <time>-<agent>-<suffix> subdirectory for firewall drop logs.
@@ -159,7 +145,7 @@ type Planned struct {
 	// has no firewall and --firewall-log was not given.
 	RunLogDir string
 	// StateDir is the folder's central config store mounted as the agent's
-	// config dir, or "" when the run used an explicit config or none.
+	// config dir, or "" when the profile ships no files to build one from.
 	StateDir string
 	// Models are the models the run may use: the allowed ones the Ollama
 	// server has. nil when the profile skips model resolution.
@@ -204,14 +190,14 @@ func (p Planner) Plan(ctx context.Context, req RunRequest) (Planned, error) {
 	// Everything that only checks runs before anything that writes (the
 	// store, the firewall run dir), so a failed plan leaves no state behind:
 	// at most isolate's own, empty data dir, which the overlap check creates.
-	for _, sf := range req.SecretsFiles {
-		abs, err := resolveSecretsFile(sf)
-		if err != nil {
-			return Planned{}, err
-		}
-		c.EnvFiles = append(c.EnvFiles, abs.String())
+	if c.EnvFiles, err = resolveSecretsFiles(req.SecretsFiles); err != nil {
+		return Planned{}, err
 	}
 	fwLog, err := planFirewallLog(req.FirewallLog, netMode)
+	if err != nil {
+		return Planned{}, err
+	}
+	hasFiles, err := p.storeFiles(ag, prof)
 	if err != nil {
 		return Planned{}, err
 	}
@@ -226,7 +212,7 @@ func (p Planner) Plan(ctx context.Context, req RunRequest) (Planned, error) {
 		return Planned{}, errNoContainerBin
 	}
 
-	stateDir, mounts, err := p.configMounts(ag, prof, req, absTarget)
+	stateDir, mounts, err := p.configMounts(ag, prof, hasFiles, absTarget)
 	if err != nil {
 		return Planned{}, err
 	}
@@ -288,7 +274,9 @@ func requireDir(p realpath.Path) error {
 
 // resolveHostPath returns where a user-chosen host path to mount really is,
 // refusing one that can't be mounted or that overlaps isolate's own state.
-// Every such mount goes through here, so none can skip the checks.
+// Only <folder> is mounted this way; a new flag that mounts a host path must
+// go through here too. --firewall-log is exempt on purpose (resolveFirewallLog)
+// and --secrets-file is read, never mounted.
 func resolveHostPath(path string) (realpath.Path, error) {
 	resolved, err := realpath.Resolve(path)
 	if err != nil {
@@ -333,60 +321,6 @@ func refuseStateOverlap(p realpath.Path) error {
 	return nil
 }
 
-// buildMounts resolves --config-file and --sessions into mounts for the
-// given agent, validating that each flag's mount point is one the
-// agent actually supports.
-func buildMounts(ag *agent.Harness, configFile, sessions string) ([]container.Mount, error) {
-	var mounts []container.Mount
-	for _, m := range []struct {
-		path  string
-		mount func(*agent.Harness, string) (container.Mount, error)
-	}{
-		{configFile, configFileMount},
-		{sessions, sessionsMount},
-	} {
-		if m.path == "" {
-			continue
-		}
-		mnt, err := m.mount(ag, m.path)
-		if err != nil {
-			return nil, err
-		}
-		mounts = append(mounts, mnt)
-	}
-	return mounts, nil
-}
-
-func configMount(ag *agent.Harness, config string) (container.Mount, error) {
-	dir, err := resolveHostDir(config)
-	if err != nil {
-		return container.Mount{}, fmt.Errorf("--config: %w", err)
-	}
-	return bind(dir, ag.ConfigDir), nil
-}
-
-func configFileMount(ag *agent.Harness, configFile string) (container.Mount, error) {
-	if ag.ConfigFile == "" {
-		return container.Mount{}, fmt.Errorf("--config-file %w %q", errUnsupportedFlag, ag.Name)
-	}
-	file, err := resolveHostPath(configFile)
-	if err != nil {
-		return container.Mount{}, fmt.Errorf("--config-file: %w", err)
-	}
-	return bind(file, ag.ConfigFile), nil
-}
-
-func sessionsMount(ag *agent.Harness, sessions string) (container.Mount, error) {
-	if ag.SessionsDir == "" {
-		return container.Mount{}, fmt.Errorf("--sessions %w %q", errUnsupportedFlag, ag.Name)
-	}
-	dir, err := resolveHostDir(sessions)
-	if err != nil {
-		return container.Mount{}, fmt.Errorf("--sessions: %w", err)
-	}
-	return bind(dir, ag.SessionsDir), nil
-}
-
 // bind mounts host at target. It takes a realpath.Path, so no user-given path is
 // mounted that realpath.Resolve has not resolved.
 func bind(host realpath.Path, target string) container.Mount {
@@ -402,6 +336,20 @@ func checkMountHostPath(path string) error {
 		return fmt.Errorf("path %q %w", path, errBadMountPath)
 	}
 	return nil
+}
+
+// resolveSecretsFiles resolves every --secrets-file into the paths to pass
+// to `container run --env-file`, in order; nil for none.
+func resolveSecretsFiles(paths []string) ([]string, error) {
+	var envFiles []string
+	for _, sf := range paths {
+		abs, err := resolveSecretsFile(sf)
+		if err != nil {
+			return nil, err
+		}
+		envFiles = append(envFiles, abs.String())
+	}
+	return envFiles, nil
 }
 
 // resolveSecretsFile returns where an existing --secrets-file really is,

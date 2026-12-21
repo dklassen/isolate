@@ -3,7 +3,7 @@ set -e
 
 # Keeps .claude.json inside ~/.claude rather than beside it, so the folder's
 # config store (mounted at ~/.claude) holds all of claude's state. Keep in sync
-# with ConfigFile in internal/agent/agent.go.
+# with the claude harness's ConfigDir in internal/agent/agent.go.
 export CLAUDE_CONFIG_DIR="$HOME/.claude"
 
 # Auth is an OAuth session from an interactive `/login`, saved into the config

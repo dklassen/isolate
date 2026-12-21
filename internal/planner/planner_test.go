@@ -54,28 +54,24 @@ func TestPlan(t *testing.T) {
 		Host:   filepath.Join(dataHome, "isolate", "projects", storeKey(resolvedFolder), "claude", "default", "projects"),
 		Target: claude.ProjectsDir,
 	}
-	configDir := filepath.Join(dir, "config")
-	if err := os.Mkdir(configDir, 0o750); err != nil {
-		t.Fatal(err)
+	// pi's profiles ship files (ablatedAssets), so a pi run mounts its store.
+	piStore := container.Mount{
+		Host:   filepath.Join(dataHome, "isolate", "projects", storeKey(resolvedFolder), "pi", "default"),
+		Target: pi.ConfigDir,
 	}
-	claudeJSON := filepath.Join(dir, "claude.json")
 	secrets := filepath.Join(dir, "secrets.env")
 	fwParent := filepath.Join(dir, "firewall")
-	sessionsDir := filepath.Join(dir, "sessions")
 	colonDir := filepath.Join(dir, "config:bad")
 	plainFile := filepath.Join(dir, "plain")
 	for _, f := range []struct {
 		path string
 		body string
-	}{{claudeJSON, "{}"}, {secrets, "GH_TOKEN=x"}, {plainFile, "x"}} {
+	}{{secrets, "GH_TOKEN=x"}, {plainFile, "x"}} {
 		if err := os.WriteFile(f.path, []byte(f.body), 0o600); err != nil {
 			t.Fatal(err)
 		}
 	}
 	if err := os.Mkdir(colonDir, 0o750); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Mkdir(sessionsDir, 0o750); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.Mkdir(fwParent, 0o750); err != nil {
@@ -119,7 +115,7 @@ func TestPlan(t *testing.T) {
 				Network:     network.HostOnlyNetwork,
 				Caps:        []string{"NET_ADMIN"},
 				Env:         []string{ollamaEgress},
-				Mounts:      []container.Mount{{Host: resolvedFolder, Target: "/workspace"}},
+				Mounts:      []container.Mount{{Host: resolvedFolder, Target: "/workspace"}, piStore},
 				Memory:      "4g",
 				Command:     []string{"pi", "--model", piDefault},
 			}
@@ -128,9 +124,9 @@ func TestPlan(t *testing.T) {
 			}
 		},
 	}, {
-		name: "claude mounts its config file",
+		name: "claude without profile files keeps projects per folder",
 		req: planner.RunRequest{
-			Folder: folder, Agent: "claude", Network: network.Open.String(), Memory: "4g", ConfigFile: claudeJSON,
+			Folder: folder, Agent: "claude", Network: network.Open.String(), Memory: "4g",
 		},
 		want: &container.Spec{
 			Image:       container.ImageRef,
@@ -138,45 +134,11 @@ func TestPlan(t *testing.T) {
 			HostAliasIP: container.HostAliasIP,
 			Mounts: []container.Mount{
 				{Host: resolvedFolder, Target: "/workspace"},
-				{Host: claudeJSON, Target: claude.ConfigFile},
 				claudeProjects,
 			},
 			Memory:  "4g",
 			Command: []string{"claude"},
 		},
-	}, {
-		name: "pi mounts its sessions dir",
-		req: planner.RunRequest{
-			Folder: folder, Agent: "pi", Network: network.Open.String(), Memory: "4g",
-			Sessions: filepath.Join(dir, "sessions"),
-		},
-		want: &container.Spec{
-			Image:       container.ImageRef,
-			HostAlias:   container.HostAlias,
-			HostAliasIP: container.HostAliasIP,
-			Mounts: []container.Mount{
-				{Host: resolvedFolder, Target: "/workspace"},
-				{Host: filepath.Join(dir, "sessions"), Target: pi.SessionsDir},
-			},
-			Memory:  "4g",
-			Command: []string{"pi", "--model", piDefault},
-		},
-	}, {
-		name:    "missing sessions dir is rejected, not created",
-		req:     planner.RunRequest{Folder: folder, Agent: "pi", Network: network.Open.String(), Sessions: filepath.Join(dir, "nosessions")},
-		wantMsg: "does not exist",
-	}, {
-		name:    "pi rejects config-file",
-		req:     planner.RunRequest{Folder: folder, Agent: "pi", Network: network.Open.String(), ConfigFile: claudeJSON},
-		wantMsg: "is not supported by agent",
-	}, {
-		name:    "claude rejects sessions",
-		req:     planner.RunRequest{Folder: folder, Agent: "claude", Network: network.Open.String(), Sessions: filepath.Join(dir, "sessions")},
-		wantMsg: "is not supported by agent",
-	}, {
-		name:    "missing config-file is rejected",
-		req:     planner.RunRequest{Folder: folder, Agent: "claude", Network: network.Open.String(), ConfigFile: filepath.Join(dir, "missing.json")},
-		wantMsg: "missing.json does not exist; create it first",
 	}, {
 		name:    "empty folder is rejected, not taken as the working dir",
 		req:     planner.RunRequest{Folder: "", Agent: "pi", Network: network.Open.String()},
@@ -186,16 +148,16 @@ func TestPlan(t *testing.T) {
 		req:     planner.RunRequest{Folder: folder, Agent: "pi", Network: network.Open.String(), SecretsFiles: []string{""}},
 		wantMsg: "--secrets-file: empty path",
 	}, {
-		name:    "missing config dir",
-		req:     planner.RunRequest{Folder: folder, Agent: "pi", Network: network.Open.String(), Config: filepath.Join(dir, "nope")},
+		name:    "missing folder is rejected, not created",
+		req:     planner.RunRequest{Folder: filepath.Join(dir, "nope"), Agent: "pi", Network: network.Open.String()},
 		wantMsg: "nope does not exist; create it first",
 	}, {
-		name:    "config path is not a directory",
-		req:     planner.RunRequest{Folder: folder, Agent: "pi", Network: network.Open.String(), Config: claudeJSON},
+		name:    "folder is not a directory",
+		req:     planner.RunRequest{Folder: plainFile, Agent: "pi", Network: network.Open.String()},
 		wantMsg: "is not a directory",
 	}, {
 		name:    "colon in mount path",
-		req:     planner.RunRequest{Folder: folder, Agent: "pi", Network: network.Open.String(), Config: colonDir},
+		req:     planner.RunRequest{Folder: colonDir, Agent: "pi", Network: network.Open.String()},
 		wantMsg: "must not contain",
 	}, {
 		name:    "firewall-log parent missing",
@@ -223,7 +185,7 @@ func TestPlan(t *testing.T) {
 			}
 			// The same injected clock must not reuse the dir name: the
 			// random suffix is what keeps concurrent runs apart.
-			again, err := planner.NewForTest(okLookPath, fixedNow, nil, fixtureAgents(t), fixtureServer()).Plan(t.Context(), req)
+			again, err := planner.NewForTest(okLookPath, fixedNow, ablatedAssets(), fixtureAgents(t), fixtureServer()).Plan(t.Context(), req)
 			if err != nil {
 				t.Fatalf("second Plan: %v", err)
 			}
@@ -243,7 +205,7 @@ func TestPlan(t *testing.T) {
 			HostAlias:   container.HostAlias,
 			HostAliasIP: container.HostAliasIP,
 			EnvFiles:    []string{secrets},
-			Mounts:      []container.Mount{{Host: resolvedFolder, Target: "/workspace"}},
+			Mounts:      []container.Mount{{Host: resolvedFolder, Target: "/workspace"}, piStore},
 			Memory:      "4g",
 			Command:     []string{"pi", "--model", piDefault},
 		},
@@ -311,7 +273,7 @@ func TestPlan(t *testing.T) {
 				// The real lookup would make the test depend on the host having container.
 				lookPath = okLookPath
 			}
-			pl, err := planner.NewForTest(lookPath, tt.now, nil, fixtureAgents(t), fixtureServer()).Plan(t.Context(), req)
+			pl, err := planner.NewForTest(lookPath, tt.now, ablatedAssets(), fixtureAgents(t), fixtureServer()).Plan(t.Context(), req)
 			if tt.wantErr != nil || tt.wantMsg != "" {
 				if err == nil || (tt.wantErr != nil && !errors.Is(err, tt.wantErr)) {
 					t.Fatalf("err = %v, want it to match %v", err, tt.wantErr)

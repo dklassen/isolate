@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/dklassen/isolate/internal/agent"
@@ -190,6 +191,24 @@ func TestPlanSkipsModelResolutionWhenProfileOptsOut(t *testing.T) {
 	}
 	if pl.Models != nil {
 		t.Errorf("Planned.Models = %q, want none resolved", pl.Models)
+	}
+}
+
+// A profile that resolves models but ships no files would get no store, so
+// its catalog could not be written and the agent could run any model: the
+// run is refused, before asking Ollama and before writing anything.
+func TestPlanRefusesModelProfileWithoutStore(t *testing.T) {
+	dataHome, folder := stateEnv(t)
+	okLookPath := func(string) (string, error) { return "/usr/bin/container", nil }
+	// stateAssets ships files for pi/default only, not pi/ablated. The
+	// catalog is down, so a refusal that came from Ollama would show here.
+	_, err := planner.NewForTest(okLookPath, nil, stateAssets(), fixtureAgents(t), fakeCatalog{err: ollama.ErrUnreachable}).
+		Plan(t.Context(), planner.RunRequest{Folder: folder, Agent: "pi", Network: "open", Profile: "ablated"})
+	if err == nil || !strings.Contains(err.Error(), `--profile "ablated"`) || !strings.Contains(err.Error(), "ships no files") {
+		t.Fatalf("Plan err = %v, want it to name the profile and say it ships no files", err)
+	}
+	if _, err := os.Stat(filepath.Join(dataHome, "isolate", "projects")); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("stores exist (err %v), want nothing created", err)
 	}
 }
 

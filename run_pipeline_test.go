@@ -11,6 +11,7 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"testing/fstest"
 
 	"github.com/dklassen/isolate/internal/agent"
 	"github.com/dklassen/isolate/internal/container"
@@ -66,7 +67,13 @@ func pipelinePlanner(t *testing.T) (pl planner.Planner, bin string) {
 		t.Fatalf("chmod fake container: %v", err)
 	}
 	t.Setenv("PATH", binDir)
-	return planner.New(nil, pipelineAgents(t), pipelineOllama), bin
+	return planner.New(pipelineAssets, pipelineAgents(t), pipelineOllama), bin
+}
+
+// pipelineAssets ships a file for pi's default profile: a profile that
+// resolves models needs a store for its catalog, or Plan refuses the run.
+var pipelineAssets = fstest.MapFS{
+	"agents/pi/profiles/default/initial/agent/settings.json": {Data: []byte("{}")},
 }
 
 // pipelineAgents is pi as isolate defines it, with a profile of the tests'

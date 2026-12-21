@@ -72,7 +72,7 @@ commands:
   run:
     desc: "Run isolate with the pi agent (usage: dev run <folder> [isolate flags])"
     # No secrets file: offline, the agent can't use its tokens, only leak
-    # them to the host services it can still reach. No --config: isolate
+    # them to the host services it can still reach. isolate always
     # mounts the folder's own config store (README "Agent state"). No
     # --firewall-log: isolate keeps the log in its data dir by default.
     depends: [system:check, bin:check]
@@ -80,7 +80,7 @@ commands:
 
   run:claude:
     desc: "Run isolate with the Claude Code agent (usage: dev run:claude <folder> [isolate flags])"
-    # No --config: isolate mounts the folder's own config store (README
+    # isolate always mounts the folder's own config store (README
     # "Agent state"), and claude asks for an interactive /login on a folder's
     # first run. No secrets:check dep: the secrets file is passed only when it
     # happens to exist, e.g. for GH_TOKEN. It lives outside the repo, which
