@@ -142,6 +142,8 @@ type appleRuntime struct {
 	resolverPrefix string
 }
 
+var _ Runtime = appleRuntime{}
+
 // NewAppleRuntime returns the Runtime that drives Apple's container CLI,
 // invoking the binary at bin.
 func NewAppleRuntime(bin string) Runtime {

@@ -30,6 +30,8 @@ type piModels struct {
 	file string
 }
 
+var _ ModelCatalog = piModels{}
+
 func (p piModels) File() string { return p.file }
 
 // Ref is name as is: pi finds a model by its exact ID.

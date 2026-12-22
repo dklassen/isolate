@@ -14,7 +14,6 @@ import (
 	"time"
 
 	"github.com/dklassen/isolate/internal/ollama"
-	"github.com/dklassen/isolate/internal/service"
 )
 
 // Trimmed from a real Ollama server's responses. glimmer (mlx) has no
@@ -162,9 +161,6 @@ func TestClientReportsServerError(t *testing.T) {
 		t.Fatalf("err = %v, want ErrUnreachable", err)
 	}
 }
-
-// Compile-time: the client is a host service.
-var _ service.Service = (*ollama.Client)(nil)
 
 func TestDefaultConfigIsValid(t *testing.T) {
 	if _, err := ollama.NewClient(ollama.DefaultConfig(), unset); err != nil {

@@ -103,6 +103,8 @@ type Client struct {
 	err error
 }
 
+var _ service.Service = (*Client)(nil)
+
 // NewClient validates cfg and returns a client of that server. Scheme
 // must be set, Port in 1..65535, Timeout positive and Host a bare loopback
 // IP or localhost. OLLAMA_HOST, read through getenv, must name the same

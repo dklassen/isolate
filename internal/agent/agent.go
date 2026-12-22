@@ -105,6 +105,8 @@ type Entry interface {
 // not on ollama.Rule.
 type DefaultModel struct{ ollama.Rule }
 
+var _ Entry = DefaultModel{}
+
 // Default marks rule as the model the profile starts with unless --model is
 // given.
 func Default(rule ollama.Rule) DefaultModel { return DefaultModel{rule} }

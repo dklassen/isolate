@@ -97,6 +97,8 @@ type Agents interface {
 	All() []*agent.Harness
 }
 
+var _ Agents = agent.Harnesses{}
+
 // ModelServer is what model resolution needs from the server a profile's
 // models come from: the models installed on it and where agents reach its
 // OpenAI-compatible API. Nothing about reachability: that is the
@@ -108,6 +110,8 @@ type ModelServer interface {
 	// the container's alias for the host.
 	OpenAIURL(host string) string
 }
+
+var _ ModelServer = (*ollama.Client)(nil)
 
 // Planner resolves a RunRequest into the container spec to run. It owns:
 // agent lookup, all path validation and creation, firewall-log dir naming,
