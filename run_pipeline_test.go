@@ -92,7 +92,7 @@ func pipelineAgents(t *testing.T) agent.Harnesses {
 	if err != nil {
 		t.Fatal(err)
 	}
-	def, err := agent.NewProfile(agent.WithNetwork(network.Services()), agent.WithModels(
+	def, err := agent.NewProfile(agent.WithNetwork(network.Services()), agent.WithServices(ollama.ServiceName), agent.WithModels(
 		agent.Default(ollama.Named("test-model:1")),
 		ollama.Named("test-other:1"),
 	))

@@ -25,6 +25,9 @@ var (
 	// errNoNetwork is a profile that doesn't say which network mode it runs
 	// in: no profile silently gets a default.
 	errNoNetwork = errors.New("no network mode: give the profile WithNetwork")
+	// errModelServiceNotListed is a profile that resolves models without
+	// listing the service they come from: its firewall would block it.
+	errModelServiceNotListed = errors.New("resolves models but doesn't list their service: add it with WithServices")
 )
 
 // Harness describes how isolate runs a coding agent inside the container: its
@@ -77,8 +80,9 @@ type ProfileOption func(*Profile) error
 
 // NewProfile returns a profile with opts applied, or the first option's
 // error. Every profile names its network mode (WithNetwork), else
-// errNoNetwork, checked after the options so an option's own error is
-// reported first. Unless told otherwise, it writes no isolate instructions
+// errNoNetwork, and a profile that resolves models lists their service
+// (WithServices), else errModelServiceNotListed; both are checked after the
+// options so an option's own error is reported first. Unless told otherwise, it writes no isolate instructions
 // and resolves models with an empty allowlist, so it runs none.
 func NewProfile(opts ...ProfileOption) (Profile, error) {
 	var p Profile
@@ -89,6 +93,9 @@ func NewProfile(opts ...ProfileOption) (Profile, error) {
 	}
 	if p.network == (network.Mode{}) {
 		return Profile{}, errNoNetwork
+	}
+	if name, ok := p.ModelService(); ok && !slices.Contains(p.services, name) {
+		return Profile{}, fmt.Errorf("%w (%q)", errModelServiceNotListed, name)
 	}
 	return p, nil
 }
@@ -165,7 +172,7 @@ func WithNetwork(mode network.Mode) ProfileOption {
 // network.Services() the firewall allows exactly the profile's services, and
 // with none it allows nothing; under Host() or Open() they are reachable
 // along with everything else on the host, and the banner says so. A profile
-// that resolves models reaches Ollama without naming it.
+// that resolves models must list the service they come from (ModelService).
 func WithServices(names ...service.Name) ProfileOption {
 	return func(p *Profile) error {
 		p.services = append(p.services, names...)
@@ -199,7 +206,8 @@ func (p Profile) Network() network.Mode { return p.network }
 // ModelService is the host service the profile's models come from, and
 // whether it has one: Ollama's for a profile that resolves models, none
 // WithoutModelResolution. The one place that says which service serves a
-// profile's models; Services and the planner both ask here.
+// profile's models; the planner asks here, and NewProfile requires it to be
+// among the profile's Services.
 func (p Profile) ModelService() (service.Name, bool) {
 	if !p.ResolvesModels() {
 		return "", false
@@ -207,14 +215,10 @@ func (p Profile) ModelService() (service.Name, bool) {
 	return ollama.ServiceName, true
 }
 
-// Services is every host service the profile may reach, without duplicates,
-// in declaration order: its ModelService first if it has one, then
-// WithServices's.
+// Services is every host service the profile lists (WithServices), without
+// duplicates, in declaration order.
 func (p Profile) Services() []service.Name {
 	var names []service.Name
-	if name, ok := p.ModelService(); ok {
-		names = append(names, name)
-	}
 	for _, n := range p.services {
 		if !slices.Contains(names, n) {
 			names = append(names, n)
@@ -241,13 +245,28 @@ func Builtin() (Harnesses, error) {
 	piProfiles, err := profiles(map[string][]ProfileOption{
 		// Trusted: only these exact weights, by digest, whichever Ollama
 		// server is serving them. Re-pin after pulling a new version.
-		// Offline but for the host's Ollama (its models imply the service).
-		"default": {WithSharedInstructions(), WithNetwork(network.Services()), WithModels(
-			Default(ollama.Pinned("muse-glimmer-1.5:latest", "48d59e0e5f2db7772de3d77408f35ee67da3ee92d29a181ff4fed31e64c1e156")),
-		)},
+		// Offline but for the host's Ollama.
+		"default": {
+			WithSharedInstructions(),
+			WithNetwork(network.Services()),
+			WithServices(ollama.ServiceName),
+			WithModels(
+				Default(
+					ollama.Pinned(
+						"muse-glimmer-1.5:latest",
+						"48d59e0e5f2db7772de3d77408f35ee67da3ee92d29a181ff4fed31e64c1e156"),
+				),
+			),
+		},
 		// A local ablated model: offline but for the host's Ollama, and it
 		// never sees isolate's instructions. Untrusted, so allowed by name.
-		"ablated": {WithModels(Default(ollama.Named("qwen3-coder:30b"))), WithNetwork(network.Services())},
+		"ablated": {
+			WithNetwork(network.Services()),
+			WithServices(ollama.ServiceName),
+			WithModels(Default(
+				ollama.Named("qwen3-coder:30b"),
+			)),
+		},
 	})
 	if err != nil {
 		return nil, fmt.Errorf("agent pi: %w", err)
@@ -255,7 +274,11 @@ func Builtin() (Harnesses, error) {
 	claudeProfiles, err := profiles(map[string][]ProfileOption{
 		// claude runs Anthropic's models, not Ollama's, so it needs the
 		// internet; it declares no host services but reaches any host port.
-		"default": {WithSharedInstructions(), WithoutModelResolution(), WithNetwork(network.Open())},
+		"default": {
+			WithSharedInstructions(),
+			WithNetwork(network.Open()),
+			WithoutModelResolution(),
+		},
 	})
 	if err != nil {
 		return nil, fmt.Errorf("agent claude: %w", err)

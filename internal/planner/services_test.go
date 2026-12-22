@@ -49,7 +49,7 @@ var piModels = agent.WithModels(agent.Default(ollama.Pinned(fixtureDefault, fixt
 // run, naming the agent, profile and service; so do services that can't
 // form a set.
 func TestNewRefusesUnknownOrInvalidServices(t *testing.T) {
-	unknown := withPiDefault(t, piModels, agent.WithNetwork(network.Services()), agent.WithServices("typo"))
+	unknown := withPiDefault(t, piModels, agent.WithNetwork(network.Services()), agent.WithServices(ollama.ServiceName, "typo"))
 	for name, tt := range map[string]struct {
 		agents   planner.Agents
 		services []service.Service
@@ -104,10 +104,10 @@ func TestPlanGrantsExactlyTheProfilesServices(t *testing.T) {
 		opts []agent.ProfileOption
 		want []container.Port
 	}{
-		"models imply ollama":       {[]agent.ProfileOption{piModels}, []container.Port{fakePort}},
-		"no services: deny all":     {[]agent.ProfileOption{agent.WithoutModelResolution()}, []container.Port{}},
-		"ollama and extra, ordered": {[]agent.ProfileOption{piModels, agent.WithServices(extra.name)}, []container.Port{fakePort, container.Port(extra.port)}},
-		"extra only":                {[]agent.ProfileOption{agent.WithoutModelResolution(), agent.WithServices(extra.name)}, []container.Port{container.Port(extra.port)}},
+		"models and their service":   {[]agent.ProfileOption{piModels, agent.WithServices(ollama.ServiceName)}, []container.Port{fakePort}},
+		"no services: deny all":      {[]agent.ProfileOption{agent.WithoutModelResolution()}, []container.Port{}},
+		"extra then ollama, ordered": {[]agent.ProfileOption{piModels, agent.WithServices(extra.name, ollama.ServiceName)}, []container.Port{container.Port(extra.port), fakePort}},
+		"extra only":                 {[]agent.ProfileOption{agent.WithoutModelResolution(), agent.WithServices(extra.name)}, []container.Port{container.Port(extra.port)}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			stateEnv(t)
@@ -134,7 +134,7 @@ func TestPlanHostAndOpenHaveNoFirewall(t *testing.T) {
 	for _, mode := range []network.Mode{network.Host(), network.Open()} {
 		t.Run(mode.String(), func(t *testing.T) {
 			stateEnv(t)
-			agents := withPiDefault(t, piModels, agent.WithNetwork(mode))
+			agents := withPiDefault(t, piModels, agent.WithNetwork(mode), agent.WithServices(ollama.ServiceName))
 			pl, err := newPlanner(t, okLookPath, nil, stateAssets(), agents, fixtureServer()).
 				Plan(t.Context(), planner.RunRequest{Folder: folderIn(t), Agent: "pi"})
 			if err != nil {

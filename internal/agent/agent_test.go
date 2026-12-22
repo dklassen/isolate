@@ -65,15 +65,15 @@ func TestNewProfile(t *testing.T) {
 		want settings
 	}{{
 		name: "network only",
-		opts: []ProfileOption{WithNetwork(network.Host())},
+		opts: []ProfileOption{WithNetwork(network.Host()), WithServices(ollama.ServiceName)},
 		want: settings{network: network.Host()},
 	}, {
 		name: "shared instructions",
-		opts: []ProfileOption{WithNetwork(network.Services()), WithSharedInstructions()},
+		opts: []ProfileOption{WithNetwork(network.Services()), WithServices(ollama.ServiceName), WithSharedInstructions()},
 		want: settings{network: network.Services(), shared: true},
 	}, {
 		name: "all",
-		opts: []ProfileOption{WithModels(Default(ollama.Named("a:1"))), WithNetwork(network.Services()), WithSharedInstructions()},
+		opts: []ProfileOption{WithModels(Default(ollama.Named("a:1"))), WithNetwork(network.Services()), WithServices(ollama.ServiceName), WithSharedInstructions()},
 		want: settings{defaultModel: "a:1", network: network.Services(), shared: true},
 	}, {
 		name: "without model resolution",
@@ -81,7 +81,7 @@ func TestNewProfile(t *testing.T) {
 		want: settings{network: network.Open(), skipsModels: true},
 	}, {
 		name: "the last of a kind wins",
-		opts: []ProfileOption{WithNetwork(network.Open()), WithNetwork(network.Host())},
+		opts: []ProfileOption{WithNetwork(network.Open()), WithNetwork(network.Host()), WithServices(ollama.ServiceName)},
 		want: settings{network: network.Host()},
 	}}
 	for _, tt := range tests {
@@ -117,8 +117,8 @@ func TestNewProfileReportsOptionErrorsFirst(t *testing.T) {
 	}
 }
 
-// A profile's services: Ollama when it resolves models, then the ones it
-// names, each once, in declaration order.
+// A profile's services are exactly the ones it lists, each once, in
+// declaration order: its models add none behind the scenes.
 func TestProfileServices(t *testing.T) {
 	const other service.Name = "other"
 	models := WithModels(Default(ollama.Named("a:1")))
@@ -126,12 +126,11 @@ func TestProfileServices(t *testing.T) {
 		opts []ProfileOption
 		want []service.Name
 	}{
-		"with models":                {[]ProfileOption{models}, []service.Name{ollama.ServiceName}},
-		"without model resolution":   {[]ProfileOption{WithoutModelResolution()}, nil},
-		"models and named, deduped":  {[]ProfileOption{models, WithServices(ollama.ServiceName, other)}, []service.Name{ollama.ServiceName, other}},
-		"named only":                 {[]ProfileOption{WithoutModelResolution(), WithServices(other, other)}, []service.Name{other}},
-		"named before models":        {[]ProfileOption{WithServices(other), models}, []service.Name{ollama.ServiceName, other}},
-		"resolves models by default": {nil, []service.Name{ollama.ServiceName}},
+		"models and their service":             {[]ProfileOption{models, WithServices(ollama.ServiceName)}, []service.Name{ollama.ServiceName}},
+		"none":                                 {[]ProfileOption{WithoutModelResolution()}, nil},
+		"named twice, listed once":             {[]ProfileOption{WithoutModelResolution(), WithServices(other, other)}, []service.Name{other}},
+		"declaration order":                    {[]ProfileOption{WithServices(other), models, WithServices(ollama.ServiceName)}, []service.Name{other, ollama.ServiceName}},
+		"without model resolution, other only": {[]ProfileOption{WithoutModelResolution(), WithServices(other)}, []service.Name{other}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			p, err := NewProfile(append(tt.opts, WithNetwork(network.Services()))...)
@@ -142,6 +141,20 @@ func TestProfileServices(t *testing.T) {
 				t.Errorf("Services() = %q, want %q", got, tt.want)
 			}
 		})
+	}
+}
+
+// A profile that resolves models must list the service they come from:
+// otherwise its firewall would block the server its models are checked on.
+func TestNewProfileNeedsItsModelServiceListed(t *testing.T) {
+	for name, opts := range map[string][]ProfileOption{
+		"with models":         {WithModels(Default(ollama.Named("a:1")))},
+		"resolves by default": nil,
+		"another service":     {WithModels(Default(ollama.Named("a:1"))), WithServices("other")},
+	} {
+		if _, err := NewProfile(append(opts, WithNetwork(network.Services()))...); !errors.Is(err, errModelServiceNotListed) {
+			t.Errorf("%s: err = %v, want errModelServiceNotListed", name, err)
+		}
 	}
 }
 
@@ -159,7 +172,7 @@ func TestHarnessesAllIsInNameOrder(t *testing.T) {
 // The allowlist is every listed rule, the default included, in the order
 // given.
 func TestWithModelsKeepsOrder(t *testing.T) {
-	p, err := NewProfile(WithModels(ollama.Named("a:1"), Default(ollama.Pinned("b:2", "bb")), ollama.Named("c:3")), WithNetwork(network.Services()))
+	p, err := NewProfile(WithModels(ollama.Named("a:1"), Default(ollama.Pinned("b:2", "bb")), ollama.Named("c:3")), WithNetwork(network.Services()), WithServices(ollama.ServiceName))
 	if err != nil {
 		t.Fatalf("NewProfile: %v", err)
 	}
@@ -204,7 +217,7 @@ func TestWithModelsNeedsExactlyOneDefault(t *testing.T) {
 	}}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			p, err := NewProfile(WithModels(tt.entries...), WithNetwork(network.Services()))
+			p, err := NewProfile(WithModels(tt.entries...), WithNetwork(network.Services()), WithServices(ollama.ServiceName))
 			if !errors.Is(err, tt.wantErr) {
 				t.Fatalf("NewProfile() err = %v, wantErr %v", err, tt.wantErr)
 			}
@@ -218,7 +231,7 @@ func TestWithModelsNeedsExactlyOneDefault(t *testing.T) {
 // With several broken profiles, the one reported is always the first by
 // name, not whichever a map range yields.
 func TestProfilesReportsTheSameBrokenProfileEveryTime(t *testing.T) {
-	opts := map[string][]ProfileOption{"zz": nil, "aa": nil, "mm": nil, "ok": {WithNetwork(network.Open())}}
+	opts := map[string][]ProfileOption{"zz": nil, "aa": nil, "mm": nil, "ok": {WithNetwork(network.Open()), WithoutModelResolution()}}
 	for range 20 {
 		_, err := profiles(opts)
 		if err == nil || !strings.Contains(err.Error(), `profile "aa"`) {
@@ -241,7 +254,7 @@ func TestProfileModelService(t *testing.T) {
 		"without model resolution": {[]ProfileOption{WithoutModelResolution()}, "", false},
 	} {
 		t.Run(name, func(t *testing.T) {
-			p, err := NewProfile(append(tt.opts, WithNetwork(network.Services()))...)
+			p, err := NewProfile(append(tt.opts, WithNetwork(network.Services()), WithServices(ollama.ServiceName))...)
 			if err != nil {
 				t.Fatalf("NewProfile: %v", err)
 			}

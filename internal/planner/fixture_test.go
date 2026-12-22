@@ -39,11 +39,11 @@ func fixtureAgents(t *testing.T) agent.Harnesses {
 	}
 	pi := *builtin["pi"]
 	pi.Profiles = map[string]agent.Profile{
-		"default": profile(t, agent.WithSharedInstructions(), agent.WithNetwork(network.Services()), agent.WithModels(
+		"default": profile(t, agent.WithSharedInstructions(), agent.WithNetwork(network.Services()), agent.WithServices(ollama.ServiceName), agent.WithModels(
 			agent.Default(ollama.Pinned(fixtureDefault, fixtureDefaultDigest)),
 			ollama.Pinned(fixtureOther, fixtureOtherDigest),
 		)),
-		"ablated": profile(t, agent.WithModels(agent.Default(ollama.Named(fixtureAblated))), agent.WithNetwork(network.Services())),
+		"ablated": profile(t, agent.WithModels(agent.Default(ollama.Named(fixtureAblated))), agent.WithNetwork(network.Services()), agent.WithServices(ollama.ServiceName)),
 	}
 	claude := *builtin["claude"]
 	claude.Profiles = map[string]agent.Profile{
