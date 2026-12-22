@@ -196,13 +196,24 @@ func (p Profile) ResolvesModels() bool { return !p.skipModels }
 // Network is the profile's network mode.
 func (p Profile) Network() network.Mode { return p.network }
 
+// ModelService is the host service the profile's models come from, and
+// whether it has one: Ollama's for a profile that resolves models, none
+// WithoutModelResolution. The one place that says which service serves a
+// profile's models; Services and the planner both ask here.
+func (p Profile) ModelService() (service.Name, bool) {
+	if !p.ResolvesModels() {
+		return "", false
+	}
+	return ollama.ServiceName, true
+}
+
 // Services is every host service the profile may reach, without duplicates,
-// in declaration order: ollama.ServiceName first if it resolves models, then
+// in declaration order: its ModelService first if it has one, then
 // WithServices's.
 func (p Profile) Services() []service.Name {
 	var names []service.Name
-	if p.ResolvesModels() {
-		names = append(names, ollama.ServiceName)
+	if name, ok := p.ModelService(); ok {
+		names = append(names, name)
 	}
 	for _, n := range p.services {
 		if !slices.Contains(names, n) {

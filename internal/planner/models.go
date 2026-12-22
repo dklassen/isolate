@@ -34,11 +34,16 @@ type runModels struct {
 // the run has passed. A profile that resolves models needs an agent with a
 // Models catalog.
 func (p Planner) resolveModels(ctx context.Context, ag *agent.Harness, prof profile, model, host string) (runModels, error) {
-	if !prof.ResolvesModels() {
+	name, ok := prof.ModelService()
+	if !ok {
 		return runModels{model: model}, nil
 	}
+	server, err := modelServer(p.services, name)
+	if err != nil {
+		return runModels{}, fmt.Errorf("--profile %q: %w", prof.name, err)
+	}
 	rules := prof.Models()
-	installed, err := p.models.Models(ctx)
+	installed, err := server.Models(ctx)
 	if err != nil {
 		return runModels{}, fmt.Errorf("--profile %q: %w", prof.name, err)
 	}
@@ -50,7 +55,7 @@ func (p Planner) resolveModels(ctx context.Context, ag *agent.Harness, prof prof
 	if err != nil {
 		return runModels{}, fmt.Errorf("--model: %w (profile %q)", err, prof.name)
 	}
-	data, err := ag.Models.Render(p.models.OpenAIURL(host), res.Allowed)
+	data, err := ag.Models.Render(server.OpenAIURL(host), res.Allowed)
 	if err != nil {
 		return runModels{}, fmt.Errorf("models: %w", err)
 	}

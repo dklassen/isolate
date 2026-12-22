@@ -216,13 +216,24 @@ func TestNewRefusesANilService(t *testing.T) {
 	}
 }
 
-// Model resolution uses the Ollama service itself, found among the host
-// services: a service under Ollama's name that can't serve models stops
-// isolate at startup.
-func TestNewRefusesAnOllamaServiceThatCannotServeModels(t *testing.T) {
+// Model resolution uses the service each profile says its models come from,
+// found among the host services: one that can't serve models stops isolate
+// at startup, naming the first such profile (agent, then profile, name
+// order).
+func TestNewRefusesAModelServiceThatCannotServeModels(t *testing.T) {
 	_, err := planner.NewForTest(okLookPath, nil, nil, fixtureAgents(t), extraService{ollama.ServiceName, 11434})
-	if err == nil || !strings.Contains(err.Error(), "models") {
-		t.Fatalf("err = %v, want a refusal naming model resolution", err)
+	if err == nil || !strings.Contains(err.Error(), "pi/ablated") || !strings.Contains(err.Error(), "models") {
+		t.Fatalf("err = %v, want pi/ablated refused for a model service that can't serve models", err)
+	}
+}
+
+// The planner has no service of its own for models: a service under
+// Ollama's name that no profile takes models from is just a service.
+func TestNewIgnoresServiceNamesNoProfileTakesModelsFrom(t *testing.T) {
+	claudeOnly := fixtureAgents(t)
+	delete(claudeOnly, "pi")
+	if _, err := planner.NewForTest(okLookPath, nil, nil, claudeOnly, extraService{ollama.ServiceName, 11434}); err != nil {
+		t.Fatalf("NewForTest: %v", err)
 	}
 }
 

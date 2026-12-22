@@ -226,3 +226,28 @@ func TestProfilesReportsTheSameBrokenProfileEveryTime(t *testing.T) {
 		}
 	}
 }
+
+// A profile that resolves models says which host service they come from, so
+// no one else has to know: Ollama for WithModels (and by default), none
+// without model resolution.
+func TestProfileModelService(t *testing.T) {
+	for name, tt := range map[string]struct {
+		opts   []ProfileOption
+		want   service.Name
+		wantOK bool
+	}{
+		"with models":              {[]ProfileOption{WithModels(Default(ollama.Named("a:1")))}, ollama.ServiceName, true},
+		"resolves by default":      {nil, ollama.ServiceName, true},
+		"without model resolution": {[]ProfileOption{WithoutModelResolution()}, "", false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			p, err := NewProfile(append(tt.opts, WithNetwork(network.Services()))...)
+			if err != nil {
+				t.Fatalf("NewProfile: %v", err)
+			}
+			if got, ok := p.ModelService(); got != tt.want || ok != tt.wantOK {
+				t.Errorf("ModelService() = %q, %v; want %q, %v", got, ok, tt.want, tt.wantOK)
+			}
+		})
+	}
+}

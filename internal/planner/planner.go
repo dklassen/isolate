@@ -127,10 +127,6 @@ type Planner struct {
 	agents Agents
 	// services are the host services runs may be granted.
 	services service.Set
-	// models is the Ollama service among services, as model resolution uses
-	// it; nil when there is none, and then no profile resolves models (New
-	// checks).
-	models ModelServer
 	// assets holds the files central config stores are built from: each
 	// profile's files and the shared skills and instructions; nil means none.
 	assets iofs.FS
@@ -141,53 +137,46 @@ type Planner struct {
 // out as agents/<agent>/profiles/<name>/{initial,managed} plus shared/.
 // agents is the registry runs name agents from; services are the host
 // services runs may reach. New fails if the services can't form a
-// service.Set (nil, duplicate name or port), if the one named
-// ollama.ServiceName can't serve models, or if any profile in agents names a
-// service that isn't one of them (a profile that resolves models names
-// Ollama): a typo in a profile stops isolate at startup, not on the first run
-// of that profile. Tests inside this package override the deps via their own
-// constructor.
+// service.Set (nil, duplicate name or port), if any profile in agents names a
+// service that isn't one of them, or if a profile's model service (the one
+// its models come from, agent.Profile.ModelService) can't serve models: a
+// typo in a profile stops isolate at startup, not on the first run of that
+// profile. The planner names no service itself. Tests inside this package
+// override the deps via their own constructor.
 func New(assets iofs.FS, agents Agents, services ...service.Service) (Planner, error) {
 	set, err := service.NewSet(services...)
 	if err != nil {
 		return Planner{}, fmt.Errorf("host services: %w", err)
 	}
-	// No Ollama service is fine: then no profile may resolve models, which
-	// checkProfiles enforces (such a profile names Ollama).
-	models, err := modelServer(set)
-	if err != nil && !errors.Is(err, service.ErrUnknownService) {
-		return Planner{}, err
-	}
 	if err := checkProfiles(agents, set); err != nil {
 		return Planner{}, err
 	}
-	return Planner{lookPath: exec.LookPath, now: time.Now, assets: assets, agents: agents, services: set, models: models}, nil
+	return Planner{lookPath: exec.LookPath, now: time.Now, assets: assets, agents: agents, services: set}, nil
 }
 
-// modelServer is the Ollama service in set as model resolution uses it, so
-// the server checked for models is the one the firewall lets the run reach.
-// Without one it fails with service.ErrUnknownService; a service under
-// Ollama's name that can't serve models fails with errNotModelServer.
-func modelServer(set service.Set) (ModelServer, error) {
-	svcs, err := set.Lookup(ollama.ServiceName)
+func modelServer(set service.Set, name service.Name) (ModelServer, error) {
+	svcs, err := set.Lookup(name)
 	if err != nil {
-		return nil, fmt.Errorf("model resolution: %w", err)
+		return nil, fmt.Errorf("model service: %w", err)
 	}
 	ms, ok := svcs[0].(ModelServer)
 	if !ok {
-		return nil, fmt.Errorf("host services: %w: %q is a %T", errNotModelServer, ollama.ServiceName, svcs[0])
+		return nil, fmt.Errorf("model service %q (a %T) %w", name, svcs[0], errNotModelServer)
 	}
 	return ms, nil
 }
 
-// checkProfiles fails on the first profile, in agent then profile name
-// order, naming a service set doesn't have, so the same error is reported
-// every time.
 func checkProfiles(agents Agents, set service.Set) error {
 	for _, ag := range agents.All() {
 		for _, name := range slices.Sorted(maps.Keys(ag.Profiles)) {
-			if _, err := set.Lookup(ag.Profiles[name].Services()...); err != nil {
+			prof := ag.Profiles[name]
+			if _, err := set.Lookup(prof.Services()...); err != nil {
 				return fmt.Errorf("--profile %s/%s: %w", ag.Name, name, err)
+			}
+			if svc, ok := prof.ModelService(); ok {
+				if _, err := modelServer(set, svc); err != nil {
+					return fmt.Errorf("--profile %s/%s: %w", ag.Name, name, err)
+				}
 			}
 		}
 	}
