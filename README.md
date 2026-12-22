@@ -33,7 +33,7 @@ Or call the binary directly:
 
 ```bash
 bin/isolate run <folder> [--agent pi|claude] [--profile <name>] [--model <model>]
-                         [--network ollama|host|open] [--secrets-file <file>]...
+                         [--secrets-file <file>]...
                          [--memory <size>] [-- <agent args>...]
 ```
 
@@ -42,7 +42,6 @@ bin/isolate run <folder> [--agent pi|claude] [--profile <name>] [--model <model>
 | `--agent`        | `pi` (default) or `claude`                                      |
 | `--profile`      | A [profile](#profiles) of that agent, default `default`         |
 | `--model`        | The model to start with, e.g. `qwen3-coder:30b`                 |
-| `--network`      | See [Network modes](#network-modes)                             |
 | `--secrets-file` | `KEY=value` file passed in as environment variables; repeatable |
 | `--memory`       | VM memory limit, default `4g`                                   |
 | `--firewall-log` | Directory to keep the firewall's log of blocked connections in  |
@@ -53,7 +52,7 @@ Each folder's agent config lives under `~/.local/share/isolate/projects/`; the r
 
 ## Profiles
 
-A profile is a preset for an agent: its model, network mode, instructions and its own separate config. pi has `default` and `ablated` (a local model, offline, without isolate's instructions):
+A profile is a preset for an agent: its models, what it may reach on the network (its [network mode](#network-modes) and host services), its instructions and its own separate config. No flag changes what a profile may reach; a different reach is a different profile (in `internal/agent/agent.go`). pi has `default` and `ablated` (a local model, offline, without isolate's instructions):
 
 ```bash
 dev run:profile ablated -- <folder>
@@ -61,13 +60,21 @@ dev run:profile ablated -- <folder>
 
 ## Network modes
 
-| Mode     | Reaches                                                      |
-| -------- | ------------------------------------------------------------ |
-| `ollama` | Default. Only Ollama on the host (port 11434); no internet   |
-| `host`   | Any port on the host; no internet                            |
-| `open`   | Internet and host                                            |
+Each profile sets its mode; the run banner shows what the run reaches.
 
-In `ollama` mode anything that needs the internet fails (`go mod download`, `gh`, web search); use `--network open` for those.
+| Mode       | Reaches                                                                                       |
+| ---------- | --------------------------------------------------------------------------------------------- |
+| `services` | Only the profile's host services (Ollama, port 11434, for a profile with models); no internet |
+| `host`     | Any port on the host; no internet                                                             |
+| `open`     | Internet and host                                                                             |
+
+| Profile          | Mode       | Host services                         |
+| ---------------- | ---------- | ------------------------------------- |
+| `pi/default`     | `services` | Ollama                                |
+| `pi/ablated`     | `services` | Ollama                                |
+| `claude/default` | `open`     | none declared (reaches any host port) |
+
+In `services` mode anything that needs the internet fails (`go mod download`, `gh`, web search); run those with a profile in `open` mode, such as `claude/default`.
 
 ## Local models
 

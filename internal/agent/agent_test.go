@@ -3,11 +3,13 @@ package agent
 import (
 	"errors"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
 	"github.com/dklassen/isolate/internal/network"
 	"github.com/dklassen/isolate/internal/ollama"
+	"github.com/dklassen/isolate/internal/service"
 )
 
 // fixture is a registry of two agents, independent of isolate's own.
@@ -42,9 +44,10 @@ func TestLookupAgentUnknown(t *testing.T) {
 	}
 }
 
-// A profile's settings are what its options say; with none it changes
-// nothing (the --network default, no isolate instructions) and resolves
-// models with an empty allowlist; a later option of the same kind wins.
+// A profile's settings are what its options say; it must name its network
+// mode, writes no isolate instructions unless asked, and resolves models
+// with an empty allowlist unless told otherwise; a later option of the same
+// kind wins.
 func TestNewProfile(t *testing.T) {
 	type settings struct {
 		// defaultModel is the Ollama model the run starts with.
@@ -61,27 +64,25 @@ func TestNewProfile(t *testing.T) {
 		opts []ProfileOption
 		want settings
 	}{{
-		name: "no options",
-	}, {
-		name: "network",
-		opts: []ProfileOption{WithNetwork(network.Host)},
-		want: settings{network: network.Host},
+		name: "network only",
+		opts: []ProfileOption{WithNetwork(network.Host())},
+		want: settings{network: network.Host()},
 	}, {
 		name: "shared instructions",
-		opts: []ProfileOption{WithSharedInstructions()},
-		want: settings{shared: true},
+		opts: []ProfileOption{WithNetwork(network.Services()), WithSharedInstructions()},
+		want: settings{network: network.Services(), shared: true},
 	}, {
 		name: "all",
-		opts: []ProfileOption{WithModels(Default(ollama.Named("a:1"))), WithNetwork(network.Ollama), WithSharedInstructions()},
-		want: settings{defaultModel: "a:1", network: network.Ollama, shared: true},
+		opts: []ProfileOption{WithModels(Default(ollama.Named("a:1"))), WithNetwork(network.Services()), WithSharedInstructions()},
+		want: settings{defaultModel: "a:1", network: network.Services(), shared: true},
 	}, {
 		name: "without model resolution",
-		opts: []ProfileOption{WithoutModelResolution()},
-		want: settings{skipsModels: true},
+		opts: []ProfileOption{WithoutModelResolution(), WithNetwork(network.Open())},
+		want: settings{network: network.Open(), skipsModels: true},
 	}, {
 		name: "the last of a kind wins",
-		opts: []ProfileOption{WithNetwork(network.Open), WithNetwork(network.Host)},
-		want: settings{network: network.Host},
+		opts: []ProfileOption{WithNetwork(network.Open()), WithNetwork(network.Host())},
+		want: settings{network: network.Host()},
 	}}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -96,10 +97,69 @@ func TestNewProfile(t *testing.T) {
 	}
 }
 
+// No profile silently gets a network mode: it must say which.
+func TestNewProfileNeedsANetwork(t *testing.T) {
+	for name, opts := range map[string][]ProfileOption{
+		"no options":    nil,
+		"other options": {WithSharedInstructions(), WithModels(Default(ollama.Named("a:1")))},
+	} {
+		if _, err := NewProfile(opts...); !errors.Is(err, errNoNetwork) {
+			t.Errorf("%s: err = %v, want errNoNetwork", name, err)
+		}
+	}
+}
+
+// An option's own error wins over the missing network: it is the one to fix
+// first.
+func TestNewProfileReportsOptionErrorsFirst(t *testing.T) {
+	if _, err := NewProfile(WithModels()); !errors.Is(err, errDefaultModel) {
+		t.Errorf("err = %v, want errDefaultModel", err)
+	}
+}
+
+// A profile's services: Ollama when it resolves models, then the ones it
+// names, each once, in declaration order.
+func TestProfileServices(t *testing.T) {
+	const other service.Name = "other"
+	models := WithModels(Default(ollama.Named("a:1")))
+	for name, tt := range map[string]struct {
+		opts []ProfileOption
+		want []service.Name
+	}{
+		"with models":                {[]ProfileOption{models}, []service.Name{ollama.ServiceName}},
+		"without model resolution":   {[]ProfileOption{WithoutModelResolution()}, nil},
+		"models and named, deduped":  {[]ProfileOption{models, WithServices(ollama.ServiceName, other)}, []service.Name{ollama.ServiceName, other}},
+		"named only":                 {[]ProfileOption{WithoutModelResolution(), WithServices(other, other)}, []service.Name{other}},
+		"named before models":        {[]ProfileOption{WithServices(other), models}, []service.Name{ollama.ServiceName, other}},
+		"resolves models by default": {nil, []service.Name{ollama.ServiceName}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			p, err := NewProfile(append(tt.opts, WithNetwork(network.Services()))...)
+			if err != nil {
+				t.Fatalf("NewProfile: %v", err)
+			}
+			if got := p.Services(); !slices.Equal(got, tt.want) {
+				t.Errorf("Services() = %q, want %q", got, tt.want)
+			}
+		})
+	}
+}
+
+func TestHarnessesAllIsInNameOrder(t *testing.T) {
+	reg := Harnesses{"c": {Name: "c"}, "a": {Name: "a"}, "b": {Name: "b"}}
+	var got []string
+	for _, h := range reg.All() {
+		got = append(got, h.Name)
+	}
+	if want := []string{"a", "b", "c"}; !slices.Equal(got, want) {
+		t.Errorf("All() = %q, want %q", got, want)
+	}
+}
+
 // The allowlist is every listed rule, the default included, in the order
 // given.
 func TestWithModelsKeepsOrder(t *testing.T) {
-	p, err := NewProfile(WithModels(ollama.Named("a:1"), Default(ollama.Pinned("b:2", "bb")), ollama.Named("c:3")))
+	p, err := NewProfile(WithModels(ollama.Named("a:1"), Default(ollama.Pinned("b:2", "bb")), ollama.Named("c:3")), WithNetwork(network.Services()))
 	if err != nil {
 		t.Fatalf("NewProfile: %v", err)
 	}
@@ -144,7 +204,7 @@ func TestWithModelsNeedsExactlyOneDefault(t *testing.T) {
 	}}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			p, err := NewProfile(WithModels(tt.entries...))
+			p, err := NewProfile(WithModels(tt.entries...), WithNetwork(network.Services()))
 			if !errors.Is(err, tt.wantErr) {
 				t.Fatalf("NewProfile() err = %v, wantErr %v", err, tt.wantErr)
 			}
@@ -152,5 +212,17 @@ func TestWithModelsNeedsExactlyOneDefault(t *testing.T) {
 				t.Errorf("DefaultModel() = %q, want %q", got, tt.want)
 			}
 		})
+	}
+}
+
+// With several broken profiles, the one reported is always the first by
+// name, not whichever a map range yields.
+func TestProfilesReportsTheSameBrokenProfileEveryTime(t *testing.T) {
+	opts := map[string][]ProfileOption{"zz": nil, "aa": nil, "mm": nil, "ok": {WithNetwork(network.Open())}}
+	for range 20 {
+		_, err := profiles(opts)
+		if err == nil || !strings.Contains(err.Error(), `profile "aa"`) {
+			t.Fatalf("err = %v, want profile \"aa\" reported", err)
+		}
 	}
 }

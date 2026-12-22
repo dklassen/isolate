@@ -1,7 +1,6 @@
 package main
 
 import (
-	"bytes"
 	"io"
 	"slices"
 	"strings"
@@ -9,14 +8,7 @@ import (
 
 	"github.com/spf13/cobra"
 	"github.com/spf13/pflag"
-
-	"github.com/dklassen/isolate/internal/network"
 )
-
-// testRunFlags builds the run flags on a standalone flag set.
-func testRunFlags() *runFlags {
-	return newRunFlags(pflag.NewFlagSet("run", pflag.ContinueOnError))
-}
 
 // executeRun executes `isolate run args`, stopping where it would start the
 // container, and returns the folder args, agent args, and parsed flags.
@@ -32,13 +24,10 @@ func executeRun(args []string) (positional, agentArgs []string, fs *pflag.FlagSe
 	return positional, agentArgs, cmd.Flags(), err
 }
 
-func TestNetworkDefaultsToOllama(t *testing.T) {
-	rf := testRunFlags()
-	if err := rf.fs.Parse(nil); err != nil {
-		t.Fatal(err)
-	}
-	if *rf.network != network.Ollama.String() {
-		t.Fatalf("default network = %q, want %q", *rf.network, network.Ollama)
+// A run's network is its profile's alone: there is no flag to change it.
+func TestNetworkIsNotAFlag(t *testing.T) {
+	if _, _, _, err := executeRun([]string{".", "--network", "open"}); err == nil || !strings.Contains(err.Error(), "unknown flag: --network") {
+		t.Fatalf("err = %v, want --network refused as an unknown flag", err)
 	}
 }
 
@@ -147,28 +136,5 @@ func TestRunCmdRejectsInvalidArgs(t *testing.T) {
 				t.Fatalf("run %v: expected error, got nil", tt.args)
 			}
 		})
-	}
-}
-
-// `isolate run --help` names every network mode with what it permits, and
-// the default, from the modes themselves, so a new mode documents itself.
-func TestRunHelpDescribesEveryNetworkMode(t *testing.T) {
-	cmd := newRunCmd()
-	var out bytes.Buffer
-	cmd.SetOut(&out)
-	cmd.SetArgs([]string{"--help"})
-	if err := cmd.Execute(); err != nil {
-		t.Fatal(err)
-	}
-	help := out.String()
-	for _, m := range network.Modes() {
-		for _, want := range []string{m.String(), m.Describe()} {
-			if !strings.Contains(help, want) {
-				t.Errorf("run --help lacks %q", want)
-			}
-		}
-	}
-	if want := `(default "` + network.Ollama.String() + `")`; !strings.Contains(help, want) {
-		t.Errorf("run --help lacks %s", want)
 	}
 }

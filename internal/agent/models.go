@@ -3,7 +3,6 @@ package agent
 import (
 	"encoding/json"
 	"fmt"
-	"strings"
 
 	"github.com/dklassen/isolate/internal/ollama"
 )
@@ -17,8 +16,9 @@ const ollamaProvider = "ollama"
 type ModelCatalog interface {
 	// File is the container-side path of the catalog, inside ConfigDir.
 	File() string
-	// Render is the catalog listing models, served at endpoint, the
-	// container-side base URL of the Ollama server.
+	// Render is the catalog listing models, served at endpoint: the Ollama
+	// server's OpenAI-compatible API as the container reaches it
+	// (ollama.Client.OpenAIURL), used as given.
 	Render(endpoint string, models []ollama.Model) ([]byte, error)
 	// Ref is how the agent's --model names the Ollama model
 	Ref(name string) string
@@ -53,13 +53,13 @@ type piModel struct {
 	ContextWindow int      `json:"contextWindow,omitempty"`
 }
 
-// Render lists models under one "ollama" provider on Ollama's
+// Render lists models under one "ollama" provider at endpoint, Ollama's
 // OpenAI-compatible API. pi needs some API key to offer the models; Ollama
 // ignores it. A model's thinking and image input are on only when Ollama
 // reports them, and an unknown context is left to pi's default.
 func (piModels) Render(endpoint string, models []ollama.Model) ([]byte, error) {
 	prov := piProvider{
-		BaseURL: strings.TrimSuffix(endpoint, "/") + "/v1",
+		BaseURL: endpoint,
 		API:     "openai-completions",
 		APIKey:  "ollama",
 		Models:  make([]piModel, 0, len(models)),

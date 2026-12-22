@@ -62,11 +62,7 @@ func planWith(t *testing.T, profiles iofs.FS, req planner.RunRequest) (planner.P
 	if req.Agent == "" {
 		req.Agent = "pi"
 	}
-	// open has no firewall, so store tests see no firewall log mount.
-	if req.Network == "" {
-		req.Network = "open"
-	}
-	return planner.NewForTest(okLookPath, nil, profiles, fixtureAgents(t), fixtureServer()).Plan(t.Context(), req) //nolint:wrapcheck // test helper
+	return newPlanner(t, okLookPath, nil, profiles, fixtureAgents(t), fixtureServer()).Plan(t.Context(), req) //nolint:wrapcheck // test helper
 }
 
 func mustPlan(t *testing.T, profiles iofs.FS, req planner.RunRequest) planner.Planned {
@@ -591,8 +587,8 @@ func TestPlanFailingChecksCreateNoState(t *testing.T) {
 			if name == "missing container binary" {
 				lookPath = func(string) (string, error) { return "", iofs.ErrNotExist }
 			}
-			req.Agent, req.Network = "pi", "ollama"
-			if _, err := planner.NewForTest(lookPath, nil, stateAssets(), fixtureAgents(t), fixtureServer()).Plan(t.Context(), req); err == nil {
+			req.Agent = "pi"
+			if _, err := newPlanner(t, lookPath, nil, stateAssets(), fixtureAgents(t), fixtureServer()).Plan(t.Context(), req); err == nil {
 				t.Fatal("Plan succeeded, want the check to fail")
 			}
 			if _, err := os.Stat(filepath.Join(dataHome, "isolate", "projects")); !errors.Is(err, iofs.ErrNotExist) {
@@ -657,7 +653,7 @@ func TestPlanRefusesProfileMissingFromAgentRegistry(t *testing.T) {
 func TestPlanLogsFirewallToDataDirByDefault(t *testing.T) {
 	dataHome, folder := stateEnv(t)
 
-	pl := mustPlan(t, stateAssets(), planner.RunRequest{Folder: folder, Network: "ollama"})
+	pl := mustPlan(t, stateAssets(), planner.RunRequest{Folder: folder})
 
 	// The run log dir is resolved; t.TempDir may sit behind a symlink (macOS).
 	resolvedData, err := filepath.EvalSymlinks(dataHome)
@@ -686,11 +682,12 @@ func TestPlanLogsFirewallToDataDirByDefault(t *testing.T) {
 // A run with no firewall has nothing to log, so it gets no log dir unless
 // --firewall-log asks for one.
 func TestPlanWithoutFirewallLogsNothingByDefault(t *testing.T) {
-	for _, mode := range []string{"open", "host"} {
-		t.Run(mode, func(t *testing.T) {
+	// claude's fixture profiles: default is open, host is host.
+	for _, prof := range []string{"default", "host"} {
+		t.Run(prof, func(t *testing.T) {
 			dataHome, folder := stateEnv(t)
 
-			pl := mustPlan(t, stateAssets(), planner.RunRequest{Folder: folder, Network: mode})
+			pl := mustPlan(t, stateAssets(), planner.RunRequest{Folder: folder, Agent: "claude", Profile: prof})
 
 			if pl.RunLogDir != "" {
 				t.Errorf("RunLogDir = %q, want none", pl.RunLogDir)
@@ -710,7 +707,7 @@ func TestPlanFirewallLogFlagOverridesDefault(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	pl := mustPlan(t, stateAssets(), planner.RunRequest{Folder: folder, Network: "ollama", FirewallLog: logs})
+	pl := mustPlan(t, stateAssets(), planner.RunRequest{Folder: folder, FirewallLog: logs})
 
 	if got := filepath.Dir(pl.RunLogDir); got != logs {
 		t.Errorf("run log dir %q is not in --firewall-log %q", pl.RunLogDir, logs)

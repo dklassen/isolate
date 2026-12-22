@@ -8,9 +8,11 @@ import (
 	"errors"
 	"fmt"
 	iofs "io/fs"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -19,6 +21,7 @@ import (
 	"github.com/dklassen/isolate/internal/network"
 	"github.com/dklassen/isolate/internal/ollama"
 	"github.com/dklassen/isolate/internal/realpath"
+	"github.com/dklassen/isolate/internal/service"
 )
 
 var (
@@ -32,6 +35,9 @@ var (
 	// installed; must(err) prints this verbatim, matching the fatalf
 	// wording the pre-planner pipeline used.
 	errNoContainerBin = errors.New("cannot find 'container' in PATH")
+	// errNotModelServer is a service under Ollama's name that model
+	// resolution can't use.
+	errNotModelServer = errors.New("cannot serve models")
 )
 
 // RunRequest is the resolved intent of one `isolate run` invocation:
@@ -50,15 +56,11 @@ type RunRequest struct {
 	// profile's default model, or none for a profile that skips resolution.
 	Model string
 
-	// Network is the network mode: "ollama" (only the host's Ollama
-	// port, behind the firewall), "host" (host only, no internet), or
-	// "open" (internet and host). The flag default is "ollama".
-	Network string
-
 	// FirewallLog is an existing host directory where each run gets its
 	// own <time>-<agent>-<suffix> subdirectory for firewall drop logs.
 	// "" means isolate's own data dir (<data>/isolate/firewall) for a run
-	// with a firewall (--network ollama), and no log otherwise.
+	// with a firewall (a profile in the services mode), and no log
+	// otherwise.
 	FirewallLog string
 
 	// SecretsFiles are host key=value credential files passed to the
@@ -79,66 +81,127 @@ type RunRequest struct {
 	AgentArgs []string
 
 	// Profile names one of the agent's profiles (agent.Harness.Profiles):
-	// its run settings and the files its store is built from; "" means
-	// "default".
+	// its run settings, including everything the run may reach, and the
+	// files its store is built from; "" means "default".
 	Profile string
-
-	// Set records which profile-settable fields were given explicitly on
-	// the command line, so the planner can apply profile precedence
-	// without a pflag.FlagSet. Produced by the flags→request shim, never by
-	// callers hand-building requests in production code.
-	Set RunRequestSet
 }
 
-// RunRequestSet records which of the fields a profile can set were given
-// explicitly on the command line: a field that is set wins over the profile,
-// one that is not takes the profile's value (or keeps its flag default if
-// the profile leaves it empty).
-type RunRequestSet struct {
-	// Network was given as --network.
-	Network bool
+// Agents is the registry runs name agents from: agent.Builtin's for runs, a
+// fixture in tests.
+type Agents interface {
+	// Lookup returns the agent registered under name, or an error listing
+	// the registered agents.
+	Lookup(name string) (*agent.Harness, error)
+	// All is every registered agent, in name order, so New can check every
+	// profile before any run.
+	All() []*agent.Harness
+}
+
+// ModelServer is what model resolution needs from the server a profile's
+// models come from: the models installed on it and where agents reach its
+// OpenAI-compatible API. Nothing about reachability: that is the
+// service.Service it also is, found among the host services (modelServer).
+type ModelServer interface {
+	// Models lists the models installed on the server.
+	Models(ctx context.Context) ([]ollama.Model, error)
+	// OpenAIURL is the server's OpenAI-compatible API as reached from host,
+	// the container's alias for the host.
+	OpenAIURL(host string) string
 }
 
 // Planner resolves a RunRequest into the container spec to run. It owns:
 // agent lookup, all path validation and creation, firewall-log dir naming,
-// and network-mode spec mutation. It returns errors; the caller decides
-// whether and how to exit. Build one with New.
+// and connecting a profile's services, its network mode and the container.
+// It returns errors; the caller decides whether and how to exit. Build one
+// with New.
 type Planner struct {
 	// lookPath finds the "container" CLI.
 	lookPath func(string) (string, error)
 	// now stamps the firewall-log run directory.
 	now func() time.Time
 	// agents finds the agent a run names.
-	agents agent.Registry
-	// catalog lists the models on the host's Ollama server, to check a
-	// profile's model allowlist against. Required: a nil catalog panics on
-	// the first plan of a profile that resolves models.
-	catalog ollama.Catalog
+	agents Agents
+	// services are the host services runs may be granted.
+	services service.Set
+	// models is the Ollama service among services, as model resolution uses
+	// it; nil when there is none, and then no profile resolves models (New
+	// checks).
+	models ModelServer
 	// assets holds the files central config stores are built from: each
 	// profile's files and the shared skills and instructions; nil means none.
 	assets iofs.FS
 }
 
 // New returns a Planner with the production dependencies: exec.LookPath
-// for the container CLI, time.Now for run-log dir stamps, and assets, laid out as
-// agents/<agent>/profiles/<name>/{initial,managed} plus shared/. agents is
-// the registry runs name agents from; catalog is the host's Ollama server. Tests inside this package override the deps via
-// their own constructor.
-func New(assets iofs.FS, agents agent.Registry, catalog ollama.Catalog) Planner {
-	return Planner{lookPath: exec.LookPath, now: time.Now, assets: assets, agents: agents, catalog: catalog}
+// for the container CLI, time.Now for run-log dir stamps, and assets, laid
+// out as agents/<agent>/profiles/<name>/{initial,managed} plus shared/.
+// agents is the registry runs name agents from; services are the host
+// services runs may reach. New fails if the services can't form a
+// service.Set (nil, duplicate name or port), if the one named
+// ollama.ServiceName can't serve models, or if any profile in agents names a
+// service that isn't one of them (a profile that resolves models names
+// Ollama): a typo in a profile stops isolate at startup, not on the first run
+// of that profile. Tests inside this package override the deps via their own
+// constructor.
+func New(assets iofs.FS, agents Agents, services ...service.Service) (Planner, error) {
+	set, err := service.NewSet(services...)
+	if err != nil {
+		return Planner{}, fmt.Errorf("host services: %w", err)
+	}
+	// No Ollama service is fine: then no profile may resolve models, which
+	// checkProfiles enforces (such a profile names Ollama).
+	models, err := modelServer(set)
+	if err != nil && !errors.Is(err, service.ErrUnknownService) {
+		return Planner{}, err
+	}
+	if err := checkProfiles(agents, set); err != nil {
+		return Planner{}, err
+	}
+	return Planner{lookPath: exec.LookPath, now: time.Now, assets: assets, agents: agents, services: set, models: models}, nil
+}
+
+// modelServer is the Ollama service in set as model resolution uses it, so
+// the server checked for models is the one the firewall lets the run reach.
+// Without one it fails with service.ErrUnknownService; a service under
+// Ollama's name that can't serve models fails with errNotModelServer.
+func modelServer(set service.Set) (ModelServer, error) {
+	svcs, err := set.Lookup(ollama.ServiceName)
+	if err != nil {
+		return nil, fmt.Errorf("model resolution: %w", err)
+	}
+	ms, ok := svcs[0].(ModelServer)
+	if !ok {
+		return nil, fmt.Errorf("host services: %w: %q is a %T", errNotModelServer, ollama.ServiceName, svcs[0])
+	}
+	return ms, nil
+}
+
+// checkProfiles fails on the first profile, in agent then profile name
+// order, naming a service set doesn't have, so the same error is reported
+// every time.
+func checkProfiles(agents Agents, set service.Set) error {
+	for _, ag := range agents.All() {
+		for _, name := range slices.Sorted(maps.Keys(ag.Profiles)) {
+			if _, err := set.Lookup(ag.Profiles[name].Services()...); err != nil {
+				return fmt.Errorf("--profile %s/%s: %w", ag.Name, name, err)
+			}
+		}
+	}
+	return nil
 }
 
 // Planned is what Plan hands back: the container spec to run, plus the
 // planning artifacts its caller still needs — the resolved container
-// binary (so it is not LookPath'd twice), the network mode and resolved
-// <folder> for the banner, and this run's firewall log dir, if any.
+// binary (so it is not LookPath'd twice), the run's network access and
+// resolved <folder> for the banner, and this run's firewall log dir, if any.
 type Planned struct {
 	// Spec is the container spec to run.
 	Spec container.Spec
 	// ContainerBin is the resolved "container" CLI path.
 	ContainerBin string
-	// Network is the network mode the spec was built for.
-	Network network.Mode
+	// Access is what the run may reach, granted by the profile's mode to
+	// the profile's services; the spec's Net is built from it.
+	Access network.Access
 	// AbsTarget is the resolved, symlink-resolved <folder>.
 	AbsTarget string
 	// RunLogDir is this run's firewall log directory, or "" when the run
@@ -165,27 +228,29 @@ func (p Planner) Plan(ctx context.Context, req RunRequest) (Planned, error) {
 	if err != nil {
 		return Planned{}, err
 	}
-	prof.apply(&req)
 	absTarget, err := resolveTarget(req.Folder)
 	if err != nil {
 		return Planned{}, err
 	}
-
-	host := network.HostAddr{Alias: container.HostAlias, IP: container.HostAliasIP}
-	c := container.Spec{
-		Image:       container.ImageRef,
-		HostAlias:   host.Alias,
-		HostAliasIP: host.IP,
-		Mounts:      []container.Mount{bind(absTarget, "/workspace")},
-		Memory:      req.Memory,
-		TTY:         req.TTY,
-		Command:     []string{ag.Name},
-	}
-	netMode, err := network.Parse(req.Network)
+	// New checked every profile's services, so this lookup can't fail
+	// today; its error is still returned, never ignored.
+	svcs, err := p.services.Lookup(prof.Services()...)
 	if err != nil {
-		return Planned{}, fmt.Errorf("%w", err)
+		return Planned{}, fmt.Errorf("--profile %q: %w", prof.name, err)
 	}
-	netMode.Apply(&c, host)
+	access := prof.Network().Grant(svcs)
+
+	// The only two lines that say where the run's container is and what it
+	// reaches; the runtime turns them into flags.
+	c := container.Spec{
+		Image:   container.ImageRef,
+		Host:    container.Host(),
+		Net:     access.Net(),
+		Mounts:  []container.Mount{bind(absTarget, "/workspace")},
+		Memory:  req.Memory,
+		TTY:     req.TTY,
+		Command: []string{ag.Name},
+	}
 
 	// Everything that only checks runs before anything that writes (the
 	// store, the firewall run dir), so a failed plan leaves no state behind:
@@ -193,7 +258,7 @@ func (p Planner) Plan(ctx context.Context, req RunRequest) (Planned, error) {
 	if c.EnvFiles, err = resolveSecretsFiles(req.SecretsFiles); err != nil {
 		return Planned{}, err
 	}
-	fwLog, err := planFirewallLog(req.FirewallLog, netMode)
+	fwLog, err := planFirewallLog(req.FirewallLog, access.Confined())
 	if err != nil {
 		return Planned{}, err
 	}
@@ -201,7 +266,7 @@ func (p Planner) Plan(ctx context.Context, req RunRequest) (Planned, error) {
 	if err != nil {
 		return Planned{}, err
 	}
-	models, err := p.resolveModels(ctx, ag, prof, req.Model)
+	models, err := p.resolveModels(ctx, ag, prof, req.Model, c.Host.Alias)
 	if err != nil {
 		return Planned{}, err
 	}
@@ -225,14 +290,14 @@ func (p Planner) Plan(ctx context.Context, req RunRequest) (Planned, error) {
 		return Planned{}, err
 	}
 	if !runLogDir.IsZero() {
-		c.Mounts = append(c.Mounts, bind(runLogDir, network.FirewallLogDir))
+		c.Mounts = append(c.Mounts, bind(runLogDir, container.FirewallLogDir))
 	}
 
 	if models.model != "" {
 		c.Command = append(c.Command, "--model", models.model)
 	}
 	c.Command = append(c.Command, req.AgentArgs...)
-	return Planned{Spec: c, ContainerBin: containerBin, Network: netMode, AbsTarget: absTarget.String(), RunLogDir: runLogDir.String(), StateDir: stateDir, Models: models.names}, nil
+	return Planned{Spec: c, ContainerBin: containerBin, Access: access, AbsTarget: absTarget.String(), RunLogDir: runLogDir.String(), StateDir: stateDir, Models: models.names}, nil
 }
 
 // resolveTarget returns where the <folder> to isolate really is. The folder
@@ -377,12 +442,12 @@ type firewallLog struct {
 // writing anything: flag, if given (for any network mode, as before the
 // default existed), else isolate's data dir for a run with a firewall, else
 // nowhere.
-func planFirewallLog(flag string, mode network.Mode) (firewallLog, error) {
+func planFirewallLog(flag string, firewalled bool) (firewallLog, error) {
 	switch {
 	case flag != "":
 		explicit, err := resolveFirewallLog(flag)
 		return firewallLog{explicit: explicit}, err
-	case mode.HasFirewall():
+	case firewalled:
 		fallback, err := defaultFirewallLog()
 		return firewallLog{fallback: fallback}, err
 	}

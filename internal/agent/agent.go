@@ -5,11 +5,14 @@ package agent
 import (
 	"errors"
 	"fmt"
+	"maps"
+	"slices"
 	"sort"
 	"strings"
 
 	"github.com/dklassen/isolate/internal/network"
 	"github.com/dklassen/isolate/internal/ollama"
+	"github.com/dklassen/isolate/internal/service"
 )
 
 var (
@@ -19,6 +22,9 @@ var (
 	errDefaultModel = errors.New("WithModels: want exactly one rule marked Default")
 	// errEntry is a WithModels entry that is no rule isolate knows.
 	errEntry = errors.New("WithModels: unknown entry")
+	// errNoNetwork is a profile that doesn't say which network mode it runs
+	// in: no profile silently gets a default.
+	errNoNetwork = errors.New("no network mode: give the profile WithNetwork")
 )
 
 // Harness describes how isolate runs a coding agent inside the container: its
@@ -53,13 +59,16 @@ type Harness struct {
 }
 
 // Profile is one way to run an agent: its run settings, here, and the files
-// its stores are built from, in assets/. Command-line flags override the
-// run settings. Build one with NewProfile.
+// its stores are built from, in assets/. What a run may reach (its network
+// mode and host services) is the profile's alone: no flag overrides it.
+// --model may pick another model the profile allows. Build one with
+// NewProfile.
 type Profile struct {
 	models             []ollama.Rule
 	defaultModel       ollama.Rule
 	skipModels         bool
 	network            network.Mode
+	services           []service.Name
 	sharedInstructions bool
 }
 
@@ -67,14 +76,19 @@ type Profile struct {
 type ProfileOption func(*Profile) error
 
 // NewProfile returns a profile with opts applied, or the first option's
-// error. With none, it keeps the --network default, writes no isolate
-// instructions, and resolves models with an empty allowlist, so it runs none.
+// error. Every profile names its network mode (WithNetwork), else
+// errNoNetwork, checked after the options so an option's own error is
+// reported first. Unless told otherwise, it writes no isolate instructions
+// and resolves models with an empty allowlist, so it runs none.
 func NewProfile(opts ...ProfileOption) (Profile, error) {
 	var p Profile
 	for _, opt := range opts {
 		if err := opt(&p); err != nil {
 			return Profile{}, err
 		}
+	}
+	if p.network == (network.Mode{}) {
+		return Profile{}, errNoNetwork
 	}
 	return p, nil
 }
@@ -136,10 +150,23 @@ func WithoutModelResolution() ProfileOption {
 	}
 }
 
-// WithNetwork runs in mode unless --network is given.
+// WithNetwork runs the profile in mode; every profile needs one. Only
+// network.Services() keeps the host's other ports unreachable.
 func WithNetwork(mode network.Mode) ProfileOption {
 	return func(p *Profile) error {
 		p.network = mode
+		return nil
+	}
+}
+
+// WithServices lets the profile's runs reach these host services. Under
+// network.Services() the firewall allows exactly the profile's services, and
+// with none it allows nothing; under Host() or Open() they are reachable
+// along with everything else on the host, and the banner says so. A profile
+// that resolves models reaches Ollama without naming it.
+func WithServices(names ...service.Name) ProfileOption {
+	return func(p *Profile) error {
+		p.services = append(p.services, names...)
 		return nil
 	}
 }
@@ -164,9 +191,24 @@ func (p Profile) Models() []ollama.Rule { return p.models }
 // a run; false only WithoutModelResolution.
 func (p Profile) ResolvesModels() bool { return !p.skipModels }
 
-// Network is the network mode unless --network is given; the zero Mode
-// leaves the flag default.
+// Network is the profile's network mode.
 func (p Profile) Network() network.Mode { return p.network }
+
+// Services is every host service the profile may reach, without duplicates,
+// in declaration order: ollama.ServiceName first if it resolves models, then
+// WithServices's.
+func (p Profile) Services() []service.Name {
+	var names []service.Name
+	if p.ResolvesModels() {
+		names = append(names, ollama.ServiceName)
+	}
+	for _, n := range p.services {
+		if !slices.Contains(names, n) {
+			names = append(names, n)
+		}
+	}
+	return names
+}
 
 // SharedInstructions reports whether assets/shared/AGENTS.md is written to
 // the agent's InstructionsFile on every run.
@@ -176,13 +218,8 @@ func (p Profile) SharedInstructions() bool { return p.sharedInstructions }
 // keep in sync with assets/Containerfile.
 const agentHome = "/home/agent"
 
-// Registry finds a coding agent by name: the built-in one for runs, a fixture
+// Harnesses is a registry of agents by name: Builtin's for runs, a fixture
 // in tests, so tests don't depend on how isolate's own profiles are set.
-type Registry interface {
-	Lookup(name string) (*Harness, error)
-}
-
-// Harnesses is a Registry of agents by name.
 type Harnesses map[string]*Harness
 
 // Builtin is isolate's own registry: the agents and profiles it ships, built
@@ -191,19 +228,21 @@ func Builtin() (Harnesses, error) {
 	piProfiles, err := profiles(map[string][]ProfileOption{
 		// Trusted: only these exact weights, by digest, whichever Ollama
 		// server is serving them. Re-pin after pulling a new version.
-		"default": {WithSharedInstructions(), WithModels(
+		// Offline but for the host's Ollama (its models imply the service).
+		"default": {WithSharedInstructions(), WithNetwork(network.Services()), WithModels(
 			Default(ollama.Pinned("muse-glimmer-1.5:latest", "48d59e0e5f2db7772de3d77408f35ee67da3ee92d29a181ff4fed31e64c1e156")),
 		)},
 		// A local ablated model: offline but for the host's Ollama, and it
 		// never sees isolate's instructions. Untrusted, so allowed by name.
-		"ablated": {WithModels(Default(ollama.Named("qwen3-coder:30b"))), WithNetwork(network.Ollama)},
+		"ablated": {WithModels(Default(ollama.Named("qwen3-coder:30b"))), WithNetwork(network.Services())},
 	})
 	if err != nil {
 		return nil, fmt.Errorf("agent pi: %w", err)
 	}
 	claudeProfiles, err := profiles(map[string][]ProfileOption{
-		// claude runs Anthropic's models, not Ollama's.
-		"default": {WithSharedInstructions(), WithoutModelResolution()},
+		// claude runs Anthropic's models, not Ollama's, so it needs the
+		// internet; it declares no host services but reaches any host port.
+		"default": {WithSharedInstructions(), WithoutModelResolution(), WithNetwork(network.Open())},
 	})
 	if err != nil {
 		return nil, fmt.Errorf("agent claude: %w", err)
@@ -212,11 +251,11 @@ func Builtin() (Harnesses, error) {
 }
 
 // profiles builds each named profile from its options, or fails naming the
-// first that can't be built.
+// first, in name order, that can't be built: the same one every time.
 func profiles(opts map[string][]ProfileOption) (map[string]Profile, error) {
 	built := make(map[string]Profile, len(opts))
-	for name, o := range opts {
-		p, err := NewProfile(o...)
+	for _, name := range slices.Sorted(maps.Keys(opts)) {
+		p, err := NewProfile(opts[name]...)
 		if err != nil {
 			return nil, fmt.Errorf("profile %q: %w", name, err)
 		}
@@ -266,4 +305,13 @@ func (h Harnesses) Lookup(name string) (*Harness, error) {
 		return nil, fmt.Errorf("%w %q (known: %s)", errUnknownAgent, name, strings.Join(names, ", "))
 	}
 	return agent, nil
+}
+
+// All is every registered agent, in name order.
+func (h Harnesses) All() []*Harness {
+	all := make([]*Harness, 0, len(h))
+	for _, name := range slices.Sorted(maps.Keys(h)) {
+		all = append(all, h[name])
+	}
+	return all
 }

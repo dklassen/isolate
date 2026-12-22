@@ -8,14 +8,12 @@ import (
 	iofs "io/fs"
 	"os"
 	"os/exec"
-	"strings"
 
 	"github.com/spf13/cobra"
 	"github.com/spf13/pflag"
 
 	"github.com/dklassen/isolate/internal/agent"
 	"github.com/dklassen/isolate/internal/container"
-	"github.com/dklassen/isolate/internal/network"
 	"github.com/dklassen/isolate/internal/ollama"
 	"github.com/dklassen/isolate/internal/planner"
 )
@@ -26,7 +24,6 @@ type runFlags struct {
 	profile      *string
 	agent        *string
 	model        *string
-	network      *string
 	firewallLog  *string
 	secretsFiles *[]string
 	memory       *string
@@ -42,7 +39,6 @@ const (
 	flagProfile     = "profile"
 	flagAgent       = "agent"
 	flagModel       = "model"
-	flagNetwork     = "network"
 	flagFirewallLog = "firewall-log"
 	flagSecretsFile = "secrets-file"
 	flagMemory      = "memory"
@@ -51,11 +47,10 @@ const (
 func newRunFlags(fs *pflag.FlagSet) *runFlags {
 	rf := &runFlags{
 		fs:           fs,
-		profile:      fs.String(flagProfile, "", "Agent profile to run: its model, network and the files its per-folder store is built from (internal/agent; empty means \"default\"); --model and --network override it"),
+		profile:      fs.String(flagProfile, "", "Agent profile to run: its model, what it may reach on the network (mode and host services) and the files its per-folder store is built from (internal/agent; empty means \"default\"); --model may pick another model it allows, nothing overrides its network"),
 		agent:        fs.String(flagAgent, "pi", "Which agent to run inside the container (pi, claude)"),
 		model:        fs.String(flagModel, "", "Model passed to the agent as --model: an Ollama model name (e.g. qwen3-coder:30b) for a profile with a model allowlist, which must allow it; empty uses the profile's default model"),
-		network:      fs.String(flagNetwork, network.Ollama.String(), "Network access: "+networkHelp()),
-		firewallLog:  fs.String(flagFirewallLog, "", "Path to an existing host directory; each run creates its own <time>-<agent>-<suffix> subdirectory there, mounted at "+network.FirewallLogDir+", where packets dropped by the firewall are logged as JSON lines (firewall.json); empty means $XDG_DATA_HOME/isolate/firewall for a mode with a firewall, and no log for the others"),
+		firewallLog:  fs.String(flagFirewallLog, "", "Path to an existing host directory; each run creates its own <time>-<agent>-<suffix> subdirectory there, mounted at "+container.FirewallLogDir+", where packets dropped by the firewall are logged as JSON lines (firewall.json); empty means $XDG_DATA_HOME/isolate/firewall for a profile in the services mode (the one with a firewall), and no log for the others"),
 		memory:       fs.String(flagMemory, "4g", "Memory limit passed to 'container run --memory' (e.g. 4g); set empty to run without a limit"),
 		secretsFiles: fs.StringArray(flagSecretsFile, nil, "Path to a host file of key=value secrets (e.g. GH_TOKEN) passed through to the container via 'container run --env-file'. Deliberately not called --env-file: this is for credential files kept outside every folder you run, like ~/.config/isolate/secrets.env, not a project's ordinary .env. Repeatable. Never baked into the image or written anywhere by isolate itself."),
 	}
@@ -64,28 +59,19 @@ func newRunFlags(fs *pflag.FlagSet) *runFlags {
 
 // buildRequest converts the runFlags pointer bundle into a planner.RunRequest:
 // it dereferences the pointers as-is (the profile has not been applied
-// yet, so these are the command-line values), records via fs.Visit which
-// flags a profile could also set were given explicitly, and injects TTY
-// from stdinIsTTY.
+// yet, so these are the command-line values) and injects TTY from
+// stdinIsTTY.
 func buildRequest(rf *runFlags, folder string, agentArgs []string) (planner.RunRequest, error) { //nolint:unparam // the error is always nil today; the RFC-1 interface reserves it for request validation a later RFC may add
-	var set planner.RunRequestSet
-	rf.fs.Visit(func(f *pflag.Flag) {
-		if f.Name == flagNetwork {
-			set.Network = true
-		}
-	})
 	return planner.RunRequest{
 		Profile:      *rf.profile,
 		Folder:       folder,
 		Agent:        *rf.agent,
 		Model:        *rf.model,
-		Network:      *rf.network,
 		FirewallLog:  *rf.firewallLog,
 		SecretsFiles: *rf.secretsFiles,
 		Memory:       *rf.memory,
 		TTY:          stdinIsTTY(),
 		AgentArgs:    agentArgs,
-		Set:          set,
 	}, nil
 }
 
@@ -140,7 +126,7 @@ func runPipeline(ctx context.Context, p planner.Planner, req planner.RunRequest,
 
 	fmt.Fprintln(out, "--- Container Sandbox Active ---")
 	fmt.Fprintf(out, "Isolating to: %s\n", pl.AbsTarget)
-	fmt.Fprintf(out, "Network: %s\n", pl.Network)
+	fmt.Fprintf(out, "Network: %s\n", pl.Access.Describe())
 	fmt.Fprintf(out, "Models: %d\n", len(pl.Models))
 	fmt.Fprintf(out, "Agent state: %s\n", pl.StateDir)
 	fmt.Fprintf(out, "Firewall log: %s\n", pl.RunLogDir)
@@ -176,7 +162,13 @@ func runCmd(rf *runFlags, folder string, agentArgs []string) {
 	// tears the container down when this process or the container CLI dies).
 	agents, err := agent.Builtin()
 	must(err)
-	exitCode, err := runPipeline(context.Background(), planner.New(bundledAssets(), agents, ollama.NewClient(os.Getenv)), req, container.NewAppleRuntime, os.Stdout)
+	// Ollama is the one host service today; another is one more argument to
+	// planner.New.
+	catalog, err := ollama.NewClient(ollama.DefaultConfig(), os.Getenv)
+	must(err)
+	p, err := planner.New(bundledAssets(), agents, catalog)
+	must(err)
+	exitCode, err := runPipeline(context.Background(), p, req, container.NewAppleRuntime, os.Stdout)
 	must(err)
 	if exitCode != 0 {
 		os.Exit(exitCode)
@@ -189,15 +181,4 @@ func runCmd(rf *runFlags, folder string, agentArgs []string) {
 func stdinIsTTY() bool {
 	fi, err := os.Stdin.Stat()
 	return err == nil && (fi.Mode()&iofs.ModeCharDevice) != 0
-}
-
-// networkHelp lists each --network mode with what it permits, taken from
-// the modes themselves.
-func networkHelp() string {
-	modes := network.Modes()
-	parts := make([]string, len(modes))
-	for i, m := range modes {
-		parts[i] = m.String() + " (" + m.Describe() + ")"
-	}
-	return strings.Join(parts, ", ")
 }
