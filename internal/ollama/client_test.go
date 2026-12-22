@@ -3,11 +3,15 @@ package ollama_test
 import (
 	"context"
 	"errors"
+	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"slices"
+	"strings"
 	"testing"
 
+	"github.com/dklassen/isolate/internal/container"
 	"github.com/dklassen/isolate/internal/ollama"
 )
 
@@ -37,11 +41,11 @@ func fakeServer(t *testing.T) *httptest.Server {
 	return srv
 }
 
-// ollamaHost is an environment whose OLLAMA_HOST is url.
-func ollamaHost(url string) func(string) string {
+// ollamaHost is an environment whose OLLAMA_HOST is host.
+func ollamaHost(host string) func(string) string {
 	return func(k string) string {
 		if k == "OLLAMA_HOST" {
-			return url
+			return host
 		}
 		return ""
 	}
@@ -58,7 +62,7 @@ func modelNamed(t *testing.T, models []ollama.Model, name string) ollama.Model {
 
 func TestClientListsInstalledModels(t *testing.T) {
 	srv := fakeServer(t)
-	models, err := ollama.NewClient(ollamaHost(srv.URL)).Models(context.Background())
+	models, err := ollama.NewClientAt(srv.URL).Models(context.Background())
 	if err != nil {
 		t.Fatalf("Models: %v", err)
 	}
@@ -82,7 +86,7 @@ func TestClientListsInstalledModels(t *testing.T) {
 // what the server will truncate at. Otherwise the model's own maximum.
 func TestClientReportsContextLength(t *testing.T) {
 	srv := fakeServer(t)
-	models, err := ollama.NewClient(ollamaHost(srv.URL)).Models(context.Background())
+	models, err := ollama.NewClientAt(srv.URL).Models(context.Background())
 	if err != nil {
 		t.Fatalf("Models: %v", err)
 	}
@@ -99,9 +103,9 @@ func TestClientReportsContextLength(t *testing.T) {
 
 func TestClientReportsUnreachableServer(t *testing.T) {
 	srv := httptest.NewServer(http.NotFoundHandler())
-	url := srv.URL
+	base := srv.URL
 	srv.Close()
-	_, err := ollama.NewClient(ollamaHost(url)).Models(context.Background())
+	_, err := ollama.NewClientAt(base).Models(context.Background())
 	if !errors.Is(err, ollama.ErrUnreachable) {
 		t.Fatalf("err = %v, want ErrUnreachable", err)
 	}
@@ -112,7 +116,7 @@ func TestClientReportsServerError(t *testing.T) {
 		http.Error(w, "boom", http.StatusInternalServerError)
 	}))
 	t.Cleanup(srv.Close)
-	_, err := ollama.NewClient(ollamaHost(srv.URL)).Models(context.Background())
+	_, err := ollama.NewClientAt(srv.URL).Models(context.Background())
 	if !errors.Is(err, ollama.ErrUnreachable) {
 		t.Fatalf("err = %v, want ErrUnreachable", err)
 	}
@@ -140,6 +144,61 @@ func TestBaseURL(t *testing.T) {
 		if got != want {
 			t.Errorf("OLLAMA_HOST=%q: BaseURL = %q, want %q", host, got, want)
 		}
+	}
+}
+
+// The server isolate checks is the one containers reach: the endpoint
+// rendered into an agent's catalog, seen from this host. Whatever local form
+// OLLAMA_HOST takes, the client asks the same scheme and port as that
+// endpoint, on the loopback address.
+func TestNewClientAsksTheServerContainersReach(t *testing.T) {
+	want, err := url.Parse(ollama.Endpoint(container.HostAlias))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, host := range []string{"", "0.0.0.0", "127.0.0.1", "localhost", "localhost:11434", "http://127.0.0.1:11434/", "[::1]:11434", "0.0.0.0:11434"} {
+		got, err := url.Parse(ollama.NewClient(ollamaHost(host)).Base())
+		if err != nil {
+			t.Fatalf("OLLAMA_HOST=%q: %v", host, err)
+		}
+		if got.Scheme != want.Scheme || got.Port() != want.Port() {
+			t.Errorf("OLLAMA_HOST=%q: client asks %s, want %s://<loopback>:%s like the catalog's %s", host, got, want.Scheme, want.Port(), want)
+		}
+		if ip := net.ParseIP(got.Hostname()); ip == nil || !ip.IsLoopback() {
+			t.Errorf("OLLAMA_HOST=%q: client asks %s, want a loopback address", host, got)
+		}
+	}
+}
+
+// An OLLAMA_HOST naming another host, port or scheme than the one containers
+// reach is refused before anything is asked: a pin checked on one server
+// would not hold for the one serving the run. The error names both.
+func TestNewClientRefusesAnotherServer(t *testing.T) {
+	asked := false
+	srv := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { asked = true }))
+	t.Cleanup(srv.Close)
+	reached := ollama.NewClient(ollamaHost("")).Base()
+	for _, host := range []string{
+		"other:11434",
+		"studio.local",
+		"10.0.0.5:11434",
+		"0.0.0.0:8080",
+		"127.0.0.1:8080",
+		"https://127.0.0.1:11434",
+		srv.URL, // local, but on another port
+	} {
+		_, err := ollama.NewClient(ollamaHost(host)).Models(context.Background())
+		if !errors.Is(err, ollama.ErrOtherServer) {
+			t.Errorf("OLLAMA_HOST=%q: err = %v, want ErrOtherServer", host, err)
+			continue
+		}
+		named := ollama.BaseURL(ollamaHost(host))
+		if !strings.Contains(err.Error(), named) || !strings.Contains(err.Error(), reached) {
+			t.Errorf("OLLAMA_HOST=%q: err = %q, want it to name %s and %s", host, err, named, reached)
+		}
+	}
+	if asked {
+		t.Error("a refused client asked the server it names")
 	}
 }
 

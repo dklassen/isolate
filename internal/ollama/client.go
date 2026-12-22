@@ -18,8 +18,20 @@ import (
 // ErrUnreachable is a server isolate could not ask for its models.
 var ErrUnreachable = errors.New("cannot list the Ollama server's models")
 
-// Port is the port Ollama listens on unless OLLAMA_HOST says otherwise.
+// ErrOtherServer is an OLLAMA_HOST naming another server than the one
+// containers reach. Checking it would check a server the run does not use.
+var ErrOtherServer = errors.New("OLLAMA_HOST names another Ollama server than the one containers reach")
+
+// Port is the port containers reach Ollama on, through the host's alias; the
+// ollama network mode allows only it.
 const Port = 11434
+
+// loopback is this host as the client dials it. Containers reach the host's
+// Port through its alias, so the server on loopback:Port is theirs.
+const loopback = "127.0.0.1"
+
+// scheme is how containers and isolate speak to Ollama: plain HTTP.
+const scheme = "http"
 
 // DefaultTimeout bounds each request a host client makes, so a hung server
 // fails the caller instead of stalling it.
@@ -30,18 +42,48 @@ const DefaultTimeout = 10 * time.Second
 type Client struct {
 	base string
 	http *http.Client
+	// err, if set, refuses every request: the client was built for another
+	// server than the one containers reach.
+	err error
 }
 
-// NewClient is the Catalog of the server Ollama's own CLI would talk to,
-// found through getenv (see BaseURL), with DefaultTimeout on each request.
+// NewClient is the Catalog of the server containers reach: Endpoint on this
+// host's loopback address, with DefaultTimeout on each request. OLLAMA_HOST,
+// read through getenv, may name that server in any local form (see BaseURL);
+// naming another host, port or scheme makes every request fail with
+// ErrOtherServer, since the run would use a server other than the one
+// checked. Only a run that asks Ollama is refused.
 func NewClient(getenv func(string) string) *Client {
-	return &Client{base: BaseURL(getenv), http: &http.Client{Timeout: DefaultTimeout}}
+	c := newClient(Endpoint(loopback))
+	if named := BaseURL(getenv); !isLocal(named) {
+		c.err = fmt.Errorf("%w: OLLAMA_HOST is %s, containers reach %s (port %d on this host); unset OLLAMA_HOST or point it there",
+			ErrOtherServer, named, c.base, Port)
+	}
+	return c
+}
+
+func newClient(base string) *Client {
+	return &Client{base: base, http: &http.Client{Timeout: DefaultTimeout}}
+}
+
+// isLocal reports whether base is this host's server on Port over plain
+// HTTP, the server containers reach.
+func isLocal(base string) bool {
+	u, err := url.Parse(base)
+	if err != nil || u.Scheme != scheme || u.Port() != strconv.Itoa(Port) {
+		return false
+	}
+	if u.Hostname() == "localhost" {
+		return true
+	}
+	ip := net.ParseIP(u.Hostname())
+	return ip != nil && (ip.IsLoopback() || ip.IsUnspecified())
 }
 
 // Endpoint is the base URL of the Ollama server reached as host on Port, e.g.
 // from inside a container through the host's alias.
 func Endpoint(host string) string {
-	return (&url.URL{Scheme: "http", Host: net.JoinHostPort(host, strconv.Itoa(Port))}).String()
+	return (&url.URL{Scheme: scheme, Host: net.JoinHostPort(host, strconv.Itoa(Port))}).String()
 }
 
 // BaseURL is the server Ollama's own CLI would talk to: OLLAMA_HOST, read
@@ -50,9 +92,9 @@ func Endpoint(host string) string {
 // listens, not an address to dial, so it means the local host.
 func BaseURL(getenv func(string) string) string {
 	raw := strings.TrimSpace(getenv("OLLAMA_HOST"))
-	scheme := "http"
+	urlScheme := scheme
 	if s, rest, ok := strings.Cut(raw, "://"); ok {
-		scheme, raw = s, rest
+		urlScheme, raw = s, rest
 	}
 	raw = strings.TrimSuffix(raw, "/")
 	host, port, err := net.SplitHostPort(raw)
@@ -60,9 +102,9 @@ func BaseURL(getenv func(string) string) string {
 		host, port = raw, strconv.Itoa(Port)
 	}
 	if host == "" || host == "0.0.0.0" {
-		host = "127.0.0.1"
+		host = loopback
 	}
-	return (&url.URL{Scheme: scheme, Host: net.JoinHostPort(host, port)}).String()
+	return (&url.URL{Scheme: urlScheme, Host: net.JoinHostPort(host, port)}).String()
 }
 
 type tagsResponse struct {
@@ -144,9 +186,13 @@ func (c *Client) maxContext(ctx context.Context, name string) (int, error) {
 	return 0, nil
 }
 
-// call sends one API request and decodes its JSON reply into out. Every
+// call sends one API request and decodes its JSON reply into out. A client
+// built for another server refuses it (ErrOtherServer). Every other
 // failure, from dialing to decoding, is ErrUnreachable.
 func (c *Client) call(ctx context.Context, method, path string, body []byte, out any) error {
+	if c.err != nil {
+		return c.err
+	}
 	req, err := http.NewRequestWithContext(ctx, method, c.base+path, bytes.NewReader(body))
 	if err != nil {
 		return fmt.Errorf("%w at %s: %w", ErrUnreachable, c.base, err)
