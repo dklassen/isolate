@@ -1,4 +1,4 @@
-package network
+package container
 
 import (
 	"errors"
@@ -9,8 +9,6 @@ import (
 	"strconv"
 	"strings"
 	"testing"
-
-	"github.com/dklassen/isolate/internal/container"
 )
 
 // firewallRun is what assets/firewall.sh did when run as entrypoint.sh runs
@@ -65,7 +63,7 @@ install_egress_firewall`
 		"IPV6=" + map[bool]string{true: "true", false: "false"}[ipv6],
 	}
 	if egress != nil {
-		cmd.Env = append(cmd.Env, EgressEnv+"="+*egress)
+		cmd.Env = append(cmd.Env, egressEnv+"="+*egress)
 	}
 	var stderr strings.Builder
 	cmd.Stderr = &stderr
@@ -229,42 +227,43 @@ func TestFirewallScript(t *testing.T) {
 	}
 }
 
-// Both halves of the contract at once: what Apply sends for each mode is
-// what firewall.sh installs.
-func TestFirewallInstallsWhatApplySends(t *testing.T) {
-	host := HostAddr{Alias: container.HostAlias, IP: container.HostAliasIP}
-	// A firewall that allows nothing still denies everything.
-	denyAll := Mode{name: "deny-all", reach: HostOnly, firewall: &Firewall{}}
-	for _, mode := range append(Modes(), denyAll) {
-		t.Run(mode.String(), func(t *testing.T) {
-			var spec container.Spec
-			mode.Apply(&spec, host)
-			got := runFirewall(t, egressOf(spec), true)
+// Both halves of the contract at once: the ISOLATE_EGRESS the runtime
+// renders from a spec's Net is what firewall.sh installs.
+func TestFirewallInstallsWhatTheRuntimeRenders(t *testing.T) {
+	host := Host()
+	for name, ports := range map[string][]Port{
+		"two ports": {11434, 8080},
+		"deny all":  {},
+	} {
+		t.Run(name, func(t *testing.T) {
+			args, err := runArgs(Spec{Image: ImageRef, Host: host, Net: Net{Egress: ports}})
+			if err != nil {
+				t.Fatalf("runArgs: %v", err)
+			}
+			got := runFirewall(t, egressOf(t, args), true)
 			if got.err != nil {
-				t.Fatalf("firewall.sh refused what Apply sent: %v", got.err)
+				t.Fatalf("firewall.sh refused what the runtime rendered: %v", got.err)
 			}
-
-			var want []string
-			if mode.HasFirewall() {
-				var accepts []string
-				for _, ep := range mode.egress(host) {
-					accepts = append(accepts, accept("iptables", ep.IP, strconv.Itoa(ep.Port)))
-				}
-				want = lockdown(true, accepts...)
+			accepts := make([]string, len(ports))
+			for i, p := range ports {
+				accepts[i] = accept("iptables", host.IP, strconv.Itoa(int(p)))
 			}
-			if !reflect.DeepEqual(got.calls, want) {
+			if want := lockdown(true, accepts...); !reflect.DeepEqual(got.calls, want) {
 				t.Errorf("calls =\n%s\nwant\n%s", strings.Join(got.calls, "\n"), strings.Join(want, "\n"))
 			}
 		})
 	}
 }
 
-// egressOf is ISOLATE_EGRESS as spec passes it, or nil when unset.
-func egressOf(spec container.Spec) *string {
-	for _, kv := range spec.Env {
-		if v, ok := strings.CutPrefix(kv, EgressEnv+"="); ok {
+// egressOf is the ISOLATE_EGRESS value rendered into args; the test fails
+// if there is none.
+func egressOf(t *testing.T, args []string) *string {
+	t.Helper()
+	for i, a := range args {
+		if v, ok := strings.CutPrefix(a, egressEnv+"="); ok && i > 0 && args[i-1] == "--env" {
 			return &v
 		}
 	}
+	t.Fatalf("no %s in %q", egressEnv, args)
 	return nil
 }

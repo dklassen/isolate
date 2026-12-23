@@ -12,7 +12,6 @@ import (
 	"time"
 
 	"github.com/dklassen/isolate/internal/container"
-	"github.com/dklassen/isolate/internal/network"
 	"github.com/dklassen/isolate/internal/planner"
 )
 
@@ -81,9 +80,6 @@ func TestPlan(t *testing.T) {
 	okLookPath := func(string) (string, error) { return "/usr/bin/container", nil }
 	missingBin := func(string) (string, error) { return "", exec.ErrNotFound }
 	fixedNow := func() time.Time { return time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC) }
-	// 11434 is Ollama's port (ollama.Port); pinning the literal here keeps
-	// the egress contract honest.
-	ollamaEgress := "ISOLATE_EGRESS=tcp:" + container.HostAlias + "=" + container.HostAliasIP + ":11434"
 
 	tests := []struct {
 		name     string
@@ -97,27 +93,26 @@ func TestPlan(t *testing.T) {
 	}{{
 		name: "minimal pi run",
 		req: planner.RunRequest{
-			Folder: folder, Agent: "pi", Network: network.Ollama.String(), Memory: "4g",
+			Folder: folder, Agent: "pi", Memory: "4g",
 		},
 		check: func(t *testing.T, _ planner.RunRequest, c container.Spec) {
 			t.Helper()
 			// The firewall log goes to a fresh, randomly named dir in the
 			// data dir, so it is checked apart from the rest of the spec.
 			fwMount := c.Mounts[len(c.Mounts)-1]
-			if fwMount.Target != network.FirewallLogDir || filepath.Dir(fwMount.Host) != filepath.Join(resolvedData, "isolate", "firewall") {
+			if fwMount.Target != container.FirewallLogDir || filepath.Dir(fwMount.Host) != filepath.Join(resolvedData, "isolate", "firewall") {
 				t.Fatalf("last mount = %+v, want a run dir in the default firewall log dir", fwMount)
 			}
 			c.Mounts = c.Mounts[:len(c.Mounts)-1]
 			want := container.Spec{
-				Image:       container.ImageRef,
-				HostAlias:   container.HostAlias,
-				HostAliasIP: container.HostAliasIP,
-				Network:     network.HostOnlyNetwork,
-				Caps:        []string{"NET_ADMIN"},
-				Env:         []string{ollamaEgress},
-				Mounts:      []container.Mount{{Host: resolvedFolder, Target: "/workspace"}, piStore},
-				Memory:      "4g",
-				Command:     []string{"pi", "--model", piDefault},
+				Image: container.ImageRef,
+				Host:  container.Host(),
+				// pi's default profile: the services mode, granted the
+				// catalog its models imply, on the catalog's own port.
+				Net:     container.Net{Network: container.HostOnlyNetwork(), Egress: []container.Port{fakePort}},
+				Mounts:  []container.Mount{{Host: resolvedFolder, Target: "/workspace"}, piStore},
+				Memory:  "4g",
+				Command: []string{"pi", "--model", piDefault},
 			}
 			if !reflect.DeepEqual(c, want) {
 				t.Fatalf("spec =\n%+v\nwant\n%+v", c, want)
@@ -126,12 +121,13 @@ func TestPlan(t *testing.T) {
 	}, {
 		name: "claude without profile files keeps projects per folder",
 		req: planner.RunRequest{
-			Folder: folder, Agent: "claude", Network: network.Open.String(), Memory: "4g",
+			Folder: folder, Agent: "claude", Memory: "4g",
 		},
 		want: &container.Spec{
-			Image:       container.ImageRef,
-			HostAlias:   container.HostAlias,
-			HostAliasIP: container.HostAliasIP,
+			Image: container.ImageRef,
+			Host:  container.Host(),
+			// claude's default profile is open: no firewall.
+			Net: container.Net{Network: container.DefaultNetwork()},
 			Mounts: []container.Mount{
 				{Host: resolvedFolder, Target: "/workspace"},
 				claudeProjects,
@@ -141,51 +137,51 @@ func TestPlan(t *testing.T) {
 		},
 	}, {
 		name:    "empty folder is rejected, not taken as the working dir",
-		req:     planner.RunRequest{Folder: "", Agent: "pi", Network: network.Open.String()},
+		req:     planner.RunRequest{Folder: "", Agent: "pi"},
 		wantMsg: "<folder>: empty path",
 	}, {
 		name:    "empty secrets file is rejected, not taken as the working dir",
-		req:     planner.RunRequest{Folder: folder, Agent: "pi", Network: network.Open.String(), SecretsFiles: []string{""}},
+		req:     planner.RunRequest{Folder: folder, Agent: "pi", SecretsFiles: []string{""}},
 		wantMsg: "--secrets-file: empty path",
 	}, {
 		name:    "missing folder is rejected, not created",
-		req:     planner.RunRequest{Folder: filepath.Join(dir, "nope"), Agent: "pi", Network: network.Open.String()},
+		req:     planner.RunRequest{Folder: filepath.Join(dir, "nope"), Agent: "pi"},
 		wantMsg: "nope does not exist; create it first",
 	}, {
 		name:    "folder is not a directory",
-		req:     planner.RunRequest{Folder: plainFile, Agent: "pi", Network: network.Open.String()},
+		req:     planner.RunRequest{Folder: plainFile, Agent: "pi"},
 		wantMsg: "is not a directory",
 	}, {
 		name:    "colon in mount path",
-		req:     planner.RunRequest{Folder: colonDir, Agent: "pi", Network: network.Open.String()},
+		req:     planner.RunRequest{Folder: colonDir, Agent: "pi"},
 		wantMsg: "must not contain",
 	}, {
 		name:    "firewall-log parent missing",
-		req:     planner.RunRequest{Folder: folder, Agent: "pi", Network: network.Open.String(), FirewallLog: filepath.Join(dir, "nofirewall")},
+		req:     planner.RunRequest{Folder: folder, Agent: "pi", FirewallLog: filepath.Join(dir, "nofirewall")},
 		wantMsg: "does not exist",
 	}, {
 		name:    "firewall-log parent is a file",
-		req:     planner.RunRequest{Folder: folder, Agent: "pi", Network: network.Open.String(), FirewallLog: plainFile},
+		req:     planner.RunRequest{Folder: folder, Agent: "pi", FirewallLog: plainFile},
 		wantMsg: "is not a directory",
 	}, {
 		name: "firewall-log dir is mounted and unique per run",
 		req: planner.RunRequest{
-			Folder: folder, Agent: "pi", Network: network.Ollama.String(), Memory: "4g", FirewallLog: fwParent,
+			Folder: folder, Agent: "pi", Memory: "4g", FirewallLog: fwParent,
 		},
 		lookPath: okLookPath,
 		now:      fixedNow,
 		check: func(t *testing.T, req planner.RunRequest, c container.Spec) {
 			t.Helper()
 			last := c.Mounts[len(c.Mounts)-1]
-			if last.Target != network.FirewallLogDir {
-				t.Fatalf("last mount target = %q, want %q", last.Target, network.FirewallLogDir)
+			if last.Target != container.FirewallLogDir {
+				t.Fatalf("last mount target = %q, want %q", last.Target, container.FirewallLogDir)
 			}
 			if _, err := os.Stat(last.Host); err != nil {
 				t.Fatalf("run log dir was not created: %v", err)
 			}
 			// The same injected clock must not reuse the dir name: the
 			// random suffix is what keeps concurrent runs apart.
-			again, err := planner.NewForTest(okLookPath, fixedNow, ablatedAssets(), fixtureAgents(t), fixtureServer()).Plan(t.Context(), req)
+			again, err := newPlanner(t, okLookPath, fixedNow, ablatedAssets(), fixtureAgents(t), fixtureServer()).Plan(t.Context(), req)
 			if err != nil {
 				t.Fatalf("second Plan: %v", err)
 			}
@@ -197,22 +193,19 @@ func TestPlan(t *testing.T) {
 	}, {
 		name: "secrets files resolve to env files",
 		req: planner.RunRequest{
-			Folder: folder, Agent: "pi", Network: network.Open.String(), Memory: "4g",
+			Folder: folder, Agent: "pi", Memory: "4g",
 			SecretsFiles: []string{secrets},
 		},
-		want: &container.Spec{
-			Image:       container.ImageRef,
-			HostAlias:   container.HostAlias,
-			HostAliasIP: container.HostAliasIP,
-			EnvFiles:    []string{secrets},
-			Mounts:      []container.Mount{{Host: resolvedFolder, Target: "/workspace"}, piStore},
-			Memory:      "4g",
-			Command:     []string{"pi", "--model", piDefault},
+		check: func(t *testing.T, _ planner.RunRequest, c container.Spec) {
+			t.Helper()
+			if want := []string{secrets}; !slices.Equal(c.EnvFiles, want) {
+				t.Fatalf("env files = %v, want %v", c.EnvFiles, want)
+			}
 		},
 	}, {
 		name: "model and agent args order the command",
 		req: planner.RunRequest{
-			Folder: folder, Agent: "pi", Network: network.Open.String(), Memory: "4g",
+			Folder: folder, Agent: "pi", Memory: "4g",
 			Model: piDefault, AgentArgs: []string{"--resume", "-x"},
 		},
 		check: func(t *testing.T, _ planner.RunRequest, c container.Spec) {
@@ -224,43 +217,28 @@ func TestPlan(t *testing.T) {
 		},
 	}, {
 		name:     "missing container binary",
-		req:      planner.RunRequest{Folder: folder, Agent: "pi", Network: network.Open.String()},
+		req:      planner.RunRequest{Folder: folder, Agent: "pi"},
 		lookPath: missingBin,
 		wantMsg:  "cannot find 'container' in PATH",
 	}, {
-		name: "profile sets model and network when the command line leaves them unset",
-		req:  planner.RunRequest{Folder: folder, Agent: "pi", Network: network.Open.String(), Profile: "ablated"},
+		name: "profile sets model and network",
+		req:  planner.RunRequest{Folder: folder, Agent: "pi", Profile: "ablated"},
 		check: func(t *testing.T, _ planner.RunRequest, c container.Spec) {
 			t.Helper()
 			if want := []string{"pi", "--model", piAblated}; !slices.Equal(c.Command, want) {
 				t.Errorf("command = %v, want %v from pi's ablated profile", c.Command, want)
 			}
-			if c.Network != network.HostOnlyNetwork {
-				t.Errorf("network = %q, want the ablated profile's ollama mode (%q)", c.Network, network.HostOnlyNetwork)
-			}
-		},
-	}, {
-		name: "cli --network overrides the profile",
-		req: planner.RunRequest{
-			Folder: folder, Agent: "pi", Network: network.Open.String(), Profile: "ablated",
-			Set: planner.RunRequestSet{Network: true},
-		},
-		check: func(t *testing.T, _ planner.RunRequest, c container.Spec) {
-			t.Helper()
-			if want := []string{"pi", "--model", piAblated}; !slices.Equal(c.Command, want) {
-				t.Errorf("command = %v, want %v from the profile", c.Command, want)
-			}
-			if c.Network != "" {
-				t.Errorf("network = %q, want open (none) from the command line", c.Network)
+			if want := (container.Net{Network: container.HostOnlyNetwork(), Egress: []container.Port{fakePort}}); !reflect.DeepEqual(c.Net, want) {
+				t.Errorf("net = %+v, want the ablated profile's services mode, %+v", c.Net, want)
 			}
 		},
 	}, {
 		name:    "unknown profile is rejected by name",
-		req:     planner.RunRequest{Folder: folder, Agent: "pi", Network: network.Open.String(), Profile: "nope"},
+		req:     planner.RunRequest{Folder: folder, Agent: "pi", Profile: "nope"},
 		wantMsg: `--profile: "nope" is not a profile of agent "pi"`,
 	}, {
 		name:    "a profile belongs to one agent",
-		req:     planner.RunRequest{Folder: folder, Agent: "claude", Network: network.Open.String(), Profile: "ablated"},
+		req:     planner.RunRequest{Folder: folder, Agent: "claude", Profile: "ablated"},
 		wantMsg: `--profile: "ablated" is not a profile of agent "claude"`,
 	}}
 
@@ -273,7 +251,7 @@ func TestPlan(t *testing.T) {
 				// The real lookup would make the test depend on the host having container.
 				lookPath = okLookPath
 			}
-			pl, err := planner.NewForTest(lookPath, tt.now, ablatedAssets(), fixtureAgents(t), fixtureServer()).Plan(t.Context(), req)
+			pl, err := newPlanner(t, lookPath, tt.now, ablatedAssets(), fixtureAgents(t), fixtureServer()).Plan(t.Context(), req)
 			if tt.wantErr != nil || tt.wantMsg != "" {
 				if err == nil || (tt.wantErr != nil && !errors.Is(err, tt.wantErr)) {
 					t.Fatalf("err = %v, want it to match %v", err, tt.wantErr)

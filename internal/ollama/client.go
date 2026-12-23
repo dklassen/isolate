@@ -13,57 +13,151 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/dklassen/isolate/internal/service"
 )
 
 // ErrUnreachable is a server isolate could not ask for its models.
 var ErrUnreachable = errors.New("cannot list the Ollama server's models")
 
-// Port is the port Ollama listens on unless OLLAMA_HOST says otherwise.
-const Port = 11434
+// ErrOtherServer is an OLLAMA_HOST naming another server than the one
+// containers reach. Checking it would check a server the run does not use.
+var ErrOtherServer = errors.New("OLLAMA_HOST names another Ollama server than the one containers reach")
 
-// DefaultTimeout bounds each request a host client makes, so a hung server
-// fails the caller instead of stalling it.
-const DefaultTimeout = 10 * time.Second
+// errConfig is a Config NewClient can't build a client from.
+var errConfig = errors.New("invalid Ollama config")
 
-// Client is the Catalog of the Ollama server at its base URL, asked over
+// ServiceName is Ollama's name among host services.
+const ServiceName service.Name = "ollama"
+
+// maxPort is the highest TCP port.
+const maxPort = 65535
+
+// openAIPath is where Ollama serves its OpenAI-compatible API. Paths are
+// Ollama's API, not configuration.
+const openAIPath = "/v1"
+
+// Config is how isolate reaches the host's Ollama server.
+type Config struct {
+	// Scheme is how isolate and containers speak to it.
+	Scheme string
+	// Port is where it listens: the port containers reach through the
+	// host's alias.
+	Port int
+	// Host is the host-side dial address: a bare loopback IP or
+	// "localhost", since containers reach this machine's Port.
+	Host string
+	// Timeout bounds each request, so a hung server fails the caller
+	// instead of stalling it.
+	Timeout time.Duration
+}
+
+// DefaultConfig is Ollama's own default: http on 11434, dialed on
+// 127.0.0.1, 10s per request.
+func DefaultConfig() Config {
+	return Config{Scheme: "http", Port: 11434, Host: "127.0.0.1", Timeout: 10 * time.Second}
+}
+
+// validate refuses a config whose server isn't this machine's or can't be
+// dialed.
+func (cfg Config) validate() error {
+	switch {
+	case cfg.Scheme == "":
+		return fmt.Errorf("%w: no scheme", errConfig)
+	case cfg.Port < 1 || cfg.Port > maxPort:
+		return fmt.Errorf("%w: port %d is outside 1..%d", errConfig, cfg.Port, maxPort)
+	case cfg.Timeout <= 0:
+		return fmt.Errorf("%w: timeout %s is not positive", errConfig, cfg.Timeout)
+	case !namesThisMachine(cfg.Host):
+		// A bare host only: anything carrying a scheme, port, brackets or
+		// path is neither a loopback IP nor "localhost".
+		return fmt.Errorf("%w: host %q is not a bare loopback IP or localhost; containers reach this machine's port %d, so isolate must dial this machine", errConfig, cfg.Host, cfg.Port)
+	}
+	return nil
+}
+
+// url is the server on host, by cfg's scheme and port, at path.
+func (cfg Config) url(host, path string) string {
+	return (&url.URL{Scheme: cfg.Scheme, Host: net.JoinHostPort(host, strconv.Itoa(cfg.Port)), Path: path}).String()
+}
+
+// namesThisMachine reports whether host, a bare host, is one of this
+// machine's names: a loopback IP or localhost. The one definition both
+// Config.Host and OLLAMA_HOST are checked against.
+func namesThisMachine(host string) bool {
+	if host == "localhost" {
+		return true
+	}
+	ip := net.ParseIP(host)
+	return ip != nil && ip.IsLoopback()
+}
+
+// Client is the Ollama server its Config names, asked over
 // Ollama's native API. Build one with NewClient.
 type Client struct {
+	cfg  Config
 	base string
 	http *http.Client
+	// err, if set, refuses every request: OLLAMA_HOST names another server
+	// than the one containers reach.
+	err error
 }
 
-// NewClient is the Catalog of the server Ollama's own CLI would talk to,
-// found through getenv (see BaseURL), with DefaultTimeout on each request.
-func NewClient(getenv func(string) string) *Client {
-	return &Client{base: BaseURL(getenv), http: &http.Client{Timeout: DefaultTimeout}}
+var _ service.Service = (*Client)(nil)
+
+// NewClient validates cfg and returns a client of that server. Scheme
+// must be set, Port in 1..65535, Timeout positive and Host a bare loopback
+// IP or localhost. OLLAMA_HOST, read through getenv, must name the same
+// server: cfg's scheme and port, on any of this machine's names (or a listen
+// address such as 0.0.0.0). Otherwise every request fails with
+// ErrOtherServer, since the run would use a server other than the one
+// checked; only a run that asks Ollama is refused.
+func NewClient(cfg Config, getenv func(string) string) (*Client, error) {
+	if err := cfg.validate(); err != nil {
+		return nil, err
+	}
+	c := &Client{cfg: cfg, base: cfg.url(cfg.Host, ""), http: &http.Client{Timeout: cfg.Timeout}}
+	if named, same := cfg.parseHost(getenv("OLLAMA_HOST")); !same {
+		c.err = fmt.Errorf("%w: OLLAMA_HOST is %s, containers reach %s (port %d on this machine); unset OLLAMA_HOST or point it there",
+			ErrOtherServer, named, c.base, cfg.Port)
+	}
+	return c, nil
 }
 
-// Endpoint is the base URL of the Ollama server reached as host on Port, e.g.
-// from inside a container through the host's alias.
-func Endpoint(host string) string {
-	return (&url.URL{Scheme: "http", Host: net.JoinHostPort(host, strconv.Itoa(Port))}).String()
-}
-
-// BaseURL is the server Ollama's own CLI would talk to: OLLAMA_HOST, read
-// through getenv, in any form Ollama accepts ("host", "host:port",
-// "scheme://host[:port]"), else 127.0.0.1:11434. 0.0.0.0 is where a server
-// listens, not an address to dial, so it means the local host.
-func BaseURL(getenv func(string) string) string {
-	raw := strings.TrimSpace(getenv("OLLAMA_HOST"))
-	scheme := "http"
+// parseHost reads raw, an OLLAMA_HOST, as Ollama's own CLI does ("host",
+// "host:port", "scheme://host[:port]"), with cfg's scheme and port as
+// defaults. It returns the server raw names and whether that is cfg's: same
+// scheme and port, on one of this machine's names. A listen address (empty,
+// 0.0.0.0, ::) is where a server listens, so it means this machine.
+func (cfg Config) parseHost(raw string) (string, bool) {
+	raw = strings.TrimSpace(raw)
+	scheme := cfg.Scheme
 	if s, rest, ok := strings.Cut(raw, "://"); ok {
-		scheme, raw = s, rest
+		// URL schemes are case-insensitive (RFC 3986).
+		scheme, raw = strings.ToLower(s), rest
 	}
 	raw = strings.TrimSuffix(raw, "/")
 	host, port, err := net.SplitHostPort(raw)
 	if err != nil {
-		host, port = raw, strconv.Itoa(Port)
+		// No port: a bracketed IPv6 host ("[::1]") is bare once unbracketed.
+		host, port = strings.TrimSuffix(strings.TrimPrefix(raw, "["), "]"), strconv.Itoa(cfg.Port)
 	}
-	if host == "" || host == "0.0.0.0" {
-		host = "127.0.0.1"
+	if ip := net.ParseIP(host); host == "" || (ip != nil && ip.IsUnspecified()) {
+		host = cfg.Host
 	}
-	return (&url.URL{Scheme: scheme, Host: net.JoinHostPort(host, port)}).String()
+	named := (&url.URL{Scheme: scheme, Host: net.JoinHostPort(host, port)}).String()
+	return named, scheme == cfg.Scheme && port == strconv.Itoa(cfg.Port) && namesThisMachine(host)
 }
+
+// Name is ServiceName: the client is the host's Ollama service.
+func (c *Client) Name() service.Name { return ServiceName }
+
+// Port is the config's port, where containers reach the server.
+func (c *Client) Port() int { return c.cfg.Port }
+
+// OpenAIURL is the server's OpenAI-compatible API as reached from host, e.g.
+// the container's alias for the host.
+func (c *Client) OpenAIURL(host string) string { return c.cfg.url(host, openAIPath) }
 
 type tagsResponse struct {
 	Models []struct {
@@ -144,9 +238,13 @@ func (c *Client) maxContext(ctx context.Context, name string) (int, error) {
 	return 0, nil
 }
 
-// call sends one API request and decodes its JSON reply into out. Every
+// call sends one API request and decodes its JSON reply into out. A client
+// built for another server refuses it (ErrOtherServer). Every other
 // failure, from dialing to decoding, is ErrUnreachable.
 func (c *Client) call(ctx context.Context, method, path string, body []byte, out any) error {
+	if c.err != nil {
+		return c.err
+	}
 	req, err := http.NewRequestWithContext(ctx, method, c.base+path, bytes.NewReader(body))
 	if err != nil {
 		return fmt.Errorf("%w at %s: %w", ErrUnreachable, c.base, err)

@@ -5,10 +5,10 @@ env:
   ISOLATE_BIN: bin/isolate
   # Keep in sync with Version in internal/version (container.ImageRef derives it)
   ISOLATE_IMAGE_REF: isolate-agents:0.1.0
-  # Keep in sync with HostAlias and HostAliasIP in internal/container/container.go
+  # Keep in sync with Host() in internal/container/container.go
   ISOLATE_HOST_ALIAS: host.container.internal
   ISOLATE_HOST_ALIAS_IP: 203.0.113.113
-  # Keep in sync with HostOnlyNetwork in internal/network/network.go
+  # Keep in sync with hostOnlyNetworkName in internal/container/container.go
   ISOLATE_HOST_ONLY_NETWORK: isolate-host-only
 
 # `dev up` sets up the environment (rerun after every reboot: the host alias
@@ -40,7 +40,7 @@ deps:
           sudo container system dns delete "$ISOLATE_HOST_ALIAS"
         fi
 
-    - name: host-only network exists (used by --network host and ollama)
+    - name: host-only network exists (used by the services and host network modes)
       met: container network list -q | grep -qx "$ISOLATE_HOST_ONLY_NETWORK"
       meet: container network create --internal "$ISOLATE_HOST_ONLY_NETWORK"
       down: |
@@ -73,7 +73,7 @@ commands:
     desc: "Run isolate with the pi agent (usage: dev run <folder> [isolate flags])"
     # No secrets file: offline, the agent can't use its tokens, only leak
     # them to the host services it can still reach. isolate always
-    # mounts the folder's own config store (README "Agent state"). No
+    # mounts the folder's own config store (README "Usage"). No
     # --firewall-log: isolate keeps the log in its data dir by default.
     depends: [system:check, bin:check]
     run: exec "./$ISOLATE_BIN" run --agent pi "$@"
@@ -81,11 +81,11 @@ commands:
   run:claude:
     desc: "Run isolate with the Claude Code agent (usage: dev run:claude <folder> [isolate flags])"
     # isolate always mounts the folder's own config store (README
-    # "Agent state"), and claude asks for an interactive /login on a folder's
+    # "Usage"), and claude asks for an interactive /login on a folder's
     # first run. No secrets:check dep: the secrets file is passed only when it
     # happens to exist, e.g. for GH_TOKEN. It lives outside the repo, which
-    # every run of the repo can read. --network open: Claude Code needs
-    # Anthropic's API.
+    # every run of the repo can read. claude's profile runs in the open
+    # network mode: Claude Code needs Anthropic's API.
     depends: [system:check, bin:check]
     run: |
       # A relative XDG_CONFIG_HOME is ignored (XDG spec): it would point into the repo.
@@ -94,7 +94,7 @@ commands:
       if [ -f "$secrets_file" ]; then
         set -- --secrets-file "$secrets_file" "$@"
       fi
-      exec "./$ISOLATE_BIN" run --agent claude --network open "$@"
+      exec "./$ISOLATE_BIN" run --agent claude "$@"
 
   run:profile:
     desc: "Run isolate with one of pi's profiles (usage: dev run:profile <profile> -- <folder> [isolate flags])"

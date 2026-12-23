@@ -11,7 +11,7 @@ import (
 
 	"github.com/spf13/cobra"
 
-	"github.com/dklassen/isolate/internal/network"
+	"github.com/dklassen/isolate/internal/container"
 )
 
 // ulogdConfPath is relative to the repo root, where go generate and the
@@ -29,7 +29,7 @@ func renderUlogdConf() ([]byte, error) {
 		return nil, fmt.Errorf("parse ulogd.conf template: %w", err)
 	}
 	var buf bytes.Buffer
-	if err := t.Execute(&buf, struct{ LogDir string }{network.FirewallLogDir}); err != nil {
+	if err := t.Execute(&buf, struct{ LogDir string }{container.FirewallLogDir}); err != nil {
 		return nil, fmt.Errorf("render ulogd.conf: %w", err)
 	}
 	return buf.Bytes(), nil

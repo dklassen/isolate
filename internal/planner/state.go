@@ -15,7 +15,6 @@ import (
 
 	"github.com/dklassen/isolate/internal/agent"
 	"github.com/dklassen/isolate/internal/container"
-	"github.com/dklassen/isolate/internal/network"
 	"github.com/dklassen/isolate/internal/realpath"
 )
 
@@ -107,14 +106,6 @@ func resolveProfile(ag *agent.Harness, name string) (profile, error) {
 		return profile{}, fmt.Errorf("--profile: %q %w %q", name, errUnknownProfile, ag.Name)
 	}
 	return profile{name: name, Profile: settings}, nil
-}
-
-// apply fills req's network from the profile where the command line left it
-// unset. The model is settled by resolveModels.
-func (prof profile) apply(req *RunRequest) {
-	if !req.Set.Network && prof.Network() != (network.Mode{}) {
-		req.Network = prof.Network().String()
-	}
 }
 
 // storeFiles reports whether ag's profile ships files to build its store

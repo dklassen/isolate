@@ -25,9 +25,10 @@ type renderedPiProvider struct {
 }
 
 // pi is told about exactly the models it may run, with what Ollama says
-// they can do, at the address the container reaches Ollama by.
+// they can do, at exactly the endpoint it is given (Ollama's own
+// OpenAI-compatible URL, which pi does not build itself).
 func TestPiRendersModelsFromOllama(t *testing.T) {
-	data, err := piModels{}.Render("http://host.container.internal:11434", []ollama.Model{
+	data, err := piModels{}.Render("http://host.container.internal:11434/v1", []ollama.Model{
 		{Name: "muse-glimmer-1.5:latest", Capabilities: []ollama.Capability{"completion", ollama.Vision, ollama.Tools, ollama.Thinking}, ContextLength: 262144},
 		{Name: "qwen3-coder:30b", Capabilities: []ollama.Capability{"completion", ollama.Tools}, ContextLength: 262144},
 		{Name: "mystery:1"}, // nothing known: pi's defaults stand

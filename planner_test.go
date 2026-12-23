@@ -9,7 +9,6 @@ import (
 
 	"github.com/spf13/cobra"
 
-	"github.com/dklassen/isolate/internal/network"
 	"github.com/dklassen/isolate/internal/planner"
 )
 
@@ -36,16 +35,13 @@ func buildRequestFromArgs(t *testing.T, args []string) (planner.RunRequest, erro
 	return req, reqErr
 }
 
-func TestBuildRequestScalarDefaultsAndSet(t *testing.T) {
+func TestBuildRequestScalarDefaults(t *testing.T) {
 	req, err := buildRequestFromArgs(t, []string{"."})
 	if err != nil {
 		t.Fatalf("buildRequest: %v", err)
 	}
 	if req.Folder != "." || req.Agent != "pi" || req.Memory != "4g" {
 		t.Fatalf("req = %+v, want the flag defaults (agent pi, memory 4g)", req)
-	}
-	if req.Set.Network {
-		t.Fatalf("Set = %+v, want all false when nothing was given on the command line", req.Set)
 	}
 
 	req, err = buildRequestFromArgs(t, []string{"--model=m", "."})
@@ -54,9 +50,6 @@ func TestBuildRequestScalarDefaultsAndSet(t *testing.T) {
 	}
 	if req.Model != "m" {
 		t.Fatalf("model = %q, want m", req.Model)
-	}
-	if req.Set.Network {
-		t.Fatal("Set.Network = true; --network was not given")
 	}
 }
 
@@ -90,7 +83,6 @@ func TestBuildRequestRoundTripsEveryField(t *testing.T) {
 		"--profile", "ablated",
 		"--agent", "claude",
 		"--model", "qwen3-coder:30b",
-		"--network", network.Open.String(),
 		"--firewall-log", "firewall",
 		"--secrets-file", "a.env",
 		"--memory", "2g",
@@ -106,12 +98,10 @@ func TestBuildRequestRoundTripsEveryField(t *testing.T) {
 		Folder:       ".",
 		Agent:        "claude",
 		Model:        "qwen3-coder:30b",
-		Network:      network.Open.String(),
 		FirewallLog:  "firewall",
 		SecretsFiles: []string{"a.env"},
 		Memory:       "2g",
 		AgentArgs:    []string{"--dangerously-skip-permissions"},
-		Set:          planner.RunRequestSet{Network: true},
 	}
 	// TTY is injected from the test runner's own stdin, so it is the one
 	// field the assertion cannot pin down; normalize it before comparing.

@@ -1,176 +1,129 @@
-package network
+package network_test
 
 import (
-	"errors"
-	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
 	"github.com/dklassen/isolate/internal/container"
+	"github.com/dklassen/isolate/internal/network"
+	"github.com/dklassen/isolate/internal/service"
 )
 
-var testHost = HostAddr{Alias: "h", IP: "10.0.0.1"}
-
-func TestParse(t *testing.T) {
-	for _, mode := range Modes() {
-		got, err := Parse(mode.String())
-		if err != nil || got != mode {
-			t.Errorf("Parse(%q) = %v, %v; want %v", mode, got, err, mode)
-		}
-	}
-
-	// Names match exactly; anything else is refused with the known names.
-	for _, name := range []string{"", "none", "Ollama", " ollama", "ollama "} {
-		_, err := Parse(name)
-		if !errors.Is(err, errUnknownMode) {
-			t.Errorf("Parse(%q) error = %v, want errUnknownMode", name, err)
-			continue
-		}
-		for _, mode := range Modes() {
-			if !strings.Contains(err.Error(), mode.String()) {
-				t.Errorf("Parse(%q) error %q doesn't list %q", name, err, mode)
-			}
-		}
-	}
+// fake is a host service with a fixed name and port.
+type fake struct {
+	name service.Name
+	port int
 }
 
-func TestModesIsACopy(t *testing.T) {
-	Modes()[0] = Mode{name: "changed"}
-	if Modes()[0] == (Mode{name: "changed"}) {
-		t.Fatal("changing Modes()'s result changed the package's modes")
-	}
-}
+func (f fake) Name() service.Name { return f.name }
+func (f fake) Port() int          { return f.port }
 
-// Apply writes what a mode permits to the spec: the network from its
-// reach, and with a firewall NET_ADMIN plus the allowlist resolved against
-// the host. The made-up modes check that this is derived from the fields,
-// not tied to the declared modes.
-func TestApply(t *testing.T) {
-	egress := func(v string) string { return EgressEnv + "=" + v }
-	tests := []struct {
-		name         string
-		mode         Mode
-		spec         container.Spec // before Apply
-		want         container.Spec
-		wantFirewall bool
-	}{{
-		name: "zero Mode fails closed to host-only",
-		mode: Mode{},
-		want: container.Spec{Network: HostOnlyNetwork},
-	}, {
-		name: "open",
-		mode: Open,
-		want: container.Spec{Network: DefaultNetwork},
-	}, {
-		name: "open replaces a network already set",
-		mode: Open,
-		spec: container.Spec{Network: HostOnlyNetwork},
-		want: container.Spec{Network: DefaultNetwork},
-	}, {
-		name: "host",
-		mode: Host,
-		want: container.Spec{Network: HostOnlyNetwork},
-	}, {
-		name: "ollama",
-		mode: Ollama,
-		want: container.Spec{
-			Network: HostOnlyNetwork,
-			Caps:    []string{"NET_ADMIN"},
-			Env:     []string{egress("tcp:h=10.0.0.1:11434")},
-		},
-		wantFirewall: true,
-	}, {
-		name: "every allowed port, in order",
-		mode: Mode{reach: HostOnly, firewall: &Firewall{Allow: []HostPort{{TCP, 2}, {TCP, 1}}}},
-		want: container.Spec{
-			Network: HostOnlyNetwork,
-			Caps:    []string{"NET_ADMIN"},
-			Env:     []string{egress("tcp:h=10.0.0.1:2 tcp:h=10.0.0.1:1")},
-		},
-		wantFirewall: true,
-	}, {
-		name: "a firewall narrows internet reach too",
-		mode: Mode{reach: Internet, firewall: &Firewall{Allow: []HostPort{{TCP, 1}}}},
-		want: container.Spec{
-			Network: DefaultNetwork,
-			Caps:    []string{"NET_ADMIN"},
-			Env:     []string{egress("tcp:h=10.0.0.1:1")},
-		},
-		wantFirewall: true,
-	}, {
-		name: "a firewall that allows nothing still sends an empty allowlist",
-		mode: Mode{reach: HostOnly, firewall: &Firewall{}},
-		want: container.Spec{
-			Network: HostOnlyNetwork,
-			Caps:    []string{"NET_ADMIN"},
-			Env:     []string{egress("")},
-		},
-		wantFirewall: true,
-	}, {
-		name: "adds to caps and env already set",
-		mode: Ollama,
-		spec: container.Spec{Caps: []string{"SYS_PTRACE"}, Env: []string{"A=1"}},
-		want: container.Spec{
-			Network: HostOnlyNetwork,
-			Caps:    []string{"SYS_PTRACE", "NET_ADMIN"},
-			Env:     []string{"A=1", egress("tcp:h=10.0.0.1:11434")},
-		},
-		wantFirewall: true,
-	}, {
-		name: "no firewall leaves caps and env alone",
-		mode: Host,
-		spec: container.Spec{Caps: []string{"SYS_PTRACE"}, Env: []string{"A=1"}},
-		want: container.Spec{
-			Network: HostOnlyNetwork,
-			Caps:    []string{"SYS_PTRACE"},
-			Env:     []string{"A=1"},
-		},
-	}}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			got := tt.spec
-			tt.mode.Apply(&got, testHost)
-			if !reflect.DeepEqual(got, tt.want) {
-				t.Errorf("Apply() = %+v, want %+v", got, tt.want)
+var (
+	alpha = fake{"alpha", 1111}
+	beta  = fake{"beta", 2222}
+	gamma = fake{"gamma", 3333} // never granted
+)
+
+func TestGrantReachesGrantedServices(t *testing.T) {
+	for _, tt := range []struct {
+		mode             network.Mode
+		confined         bool
+		reachesUngranted bool
+	}{
+		{network.Services(), true, false},
+		{network.Host(), false, true},
+		{network.Open(), false, true},
+	} {
+		t.Run(tt.mode.String(), func(t *testing.T) {
+			access := tt.mode.Grant([]service.Service{alpha, beta})
+			if !access.Reaches(alpha) || !access.Reaches(beta) {
+				t.Error("does not reach a granted service")
 			}
-			if got := tt.mode.HasFirewall(); got != tt.wantFirewall {
-				t.Errorf("HasFirewall() = %v, want %v", got, tt.wantFirewall)
+			if got := access.Reaches(gamma); got != tt.reachesUngranted {
+				t.Errorf("Reaches(ungranted) = %v, want %v", got, tt.reachesUngranted)
+			}
+			if got := access.Confined(); got != tt.confined {
+				t.Errorf("Confined = %v, want %v", got, tt.confined)
 			}
 		})
 	}
 }
 
-// String is the form firewall.sh parses; firewall_test.go checks the
-// script accepts it.
-func TestEndpointString(t *testing.T) {
-	tests := []struct {
-		ep   Endpoint
-		want string
+func TestAccessNet(t *testing.T) {
+	two := []service.Service{alpha, beta}
+	for name, tt := range map[string]struct {
+		access  network.Access
+		network container.Network
+		egress  []container.Port
 	}{
-		{Endpoint{Proto: TCP, Host: "h", IP: "10.0.0.1", Port: 80}, "tcp:h=10.0.0.1:80"},
-		{Endpoint{Proto: TCP, Host: "h", IP: "fd00::1", Port: 80}, "tcp:h=fd00::1:80"},
-		{Endpoint{Proto: TCP, Host: "h", IP: "10.0.0.1", Port: 65535}, "tcp:h=10.0.0.1:65535"},
+		"services, none granted: deny all": {network.Services().Grant(nil), container.HostOnlyNetwork(), []container.Port{}},
+		"services, two granted, in order":  {network.Services().Grant(two), container.HostOnlyNetwork(), []container.Port{1111, 2222}},
+		"host: no firewall":                {network.Host().Grant(two), container.HostOnlyNetwork(), nil},
+		"open: no firewall":                {network.Open().Grant(two), container.DefaultNetwork(), nil},
+	} {
+		t.Run(name, func(t *testing.T) {
+			net := tt.access.Net()
+			if net.Network != tt.network {
+				t.Errorf("Network = %+v, want %+v", net.Network, tt.network)
+			}
+			if (net.Egress == nil) != (tt.egress == nil) || !slices.Equal(net.Egress, tt.egress) {
+				t.Errorf("Egress = %#v, want %#v", net.Egress, tt.egress)
+			}
+		})
 	}
-	for _, tt := range tests {
-		if got := tt.ep.String(); got != tt.want {
-			t.Errorf("%+v.String() = %q, want %q", tt.ep, got, tt.want)
+}
+
+// The banner says what a run reaches: its services and their ports, and
+// whether anything else on the host is reachable too.
+func TestAccessDescribe(t *testing.T) {
+	two := []service.Service{alpha, beta}
+	for name, tt := range map[string]struct {
+		access network.Access
+		want   []string
+		not    []string
+	}{
+		"services":      {network.Services().Grant(two), []string{"host only", "alpha (tcp/1111)", "beta (tcp/2222)"}, []string{"any host port"}},
+		"services none": {network.Services().Grant(nil), []string{"host only", "denies all"}, []string{"any host port"}},
+		"host":          {network.Host().Grant(two), []string{"any host port", "no internet", "alpha (tcp/1111)"}, nil},
+		"open":          {network.Open().Grant(nil), []string{"any host port", "internet"}, []string{"no internet"}},
+	} {
+		got := tt.access.Describe()
+		for _, w := range tt.want {
+			if !strings.Contains(got, w) {
+				t.Errorf("%s: Describe = %q, want it to contain %q", name, got, w)
+			}
+		}
+		for _, n := range tt.not {
+			if strings.Contains(got, n) {
+				t.Errorf("%s: Describe = %q, want it not to contain %q", name, got, n)
+			}
 		}
 	}
 }
 
-func TestDescribe(t *testing.T) {
-	tests := []struct {
-		mode Mode
-		want string
-	}{
-		{Open, "internet and host"},
-		{Host, "host only, no internet"},
-		{Ollama, "host only, no internet, firewalled to host tcp/11434"},
-		{Mode{reach: Internet, firewall: &Firewall{Allow: []HostPort{{TCP, 1}, {TCP, 2}}}}, "internet and host, firewalled to host tcp/1, tcp/2"},
-	}
-	for _, tt := range tests {
-		if got := tt.mode.Describe(); got != tt.want {
-			t.Errorf("%q.Describe() = %q, want %q", tt.mode, got, tt.want)
+func TestModeNames(t *testing.T) {
+	for mode, want := range map[network.Mode]string{network.Services(): "services", network.Host(): "host", network.Open(): "open"} {
+		if mode.String() != want {
+			t.Errorf("String = %q, want %q", mode.String(), want)
 		}
+	}
+}
+
+// The zero Mode fails closed, like the zero container.Network: host only,
+// firewalled to what it grants, so a profile that never set a mode can't
+// reach the whole host.
+func TestZeroModeIsConfined(t *testing.T) {
+	var zero network.Mode
+	access := zero.Grant([]service.Service{alpha})
+	if !access.Confined() || access.Reaches(gamma) {
+		t.Errorf("zero Mode: Confined = %v, Reaches(ungranted) = %v; want confined", access.Confined(), access.Reaches(gamma))
+	}
+	want := container.Net{Network: container.HostOnlyNetwork(), Egress: []container.Port{1111}}
+	if got := access.Net(); got.Network != want.Network || !slices.Equal(got.Egress, want.Egress) {
+		t.Errorf("zero Mode Net = %+v, want %+v", got, want)
+	}
+	if none := zero.Grant(nil).Net(); none.Egress == nil || len(none.Egress) != 0 {
+		t.Errorf("zero Mode with no grants: Egress = %#v, want empty (deny all)", none.Egress)
 	}
 }

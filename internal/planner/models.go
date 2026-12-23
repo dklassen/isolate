@@ -8,7 +8,6 @@ import (
 	"path/filepath"
 
 	"github.com/dklassen/isolate/internal/agent"
-	"github.com/dklassen/isolate/internal/container"
 	"github.com/dklassen/isolate/internal/ollama"
 )
 
@@ -30,15 +29,21 @@ type runModels struct {
 // none): the profile's marked default unless --model names another. It
 // checks that model against the profile's allowlist and
 // the Ollama server, and renders the agent's catalog of the allowed models
-// the server has. It only reads: nothing is written until every check of
+// the server has, at its OpenAI-compatible API as reached from host (the
+// container's alias for it). It only reads: nothing is written until every check of
 // the run has passed. A profile that resolves models needs an agent with a
 // Models catalog.
-func (p Planner) resolveModels(ctx context.Context, ag *agent.Harness, prof profile, model string) (runModels, error) {
-	if !prof.ResolvesModels() {
+func (p Planner) resolveModels(ctx context.Context, ag *agent.Harness, prof profile, model, host string) (runModels, error) {
+	name, ok := prof.ModelService()
+	if !ok {
 		return runModels{model: model}, nil
 	}
+	server, err := modelServer(p.services, name)
+	if err != nil {
+		return runModels{}, fmt.Errorf("--profile %q: %w", prof.name, err)
+	}
 	rules := prof.Models()
-	installed, err := p.catalog.Models(ctx)
+	installed, err := server.Models(ctx)
 	if err != nil {
 		return runModels{}, fmt.Errorf("--profile %q: %w", prof.name, err)
 	}
@@ -50,7 +55,7 @@ func (p Planner) resolveModels(ctx context.Context, ag *agent.Harness, prof prof
 	if err != nil {
 		return runModels{}, fmt.Errorf("--model: %w (profile %q)", err, prof.name)
 	}
-	data, err := ag.Models.Render(ollama.Endpoint(container.HostAlias), res.Allowed)
+	data, err := ag.Models.Render(server.OpenAIURL(host), res.Allowed)
 	if err != nil {
 		return runModels{}, fmt.Errorf("models: %w", err)
 	}

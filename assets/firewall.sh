@@ -1,14 +1,15 @@
 # shellcheck shell=sh
 # The in-container egress firewall, sourced by entrypoint.sh and run as root
-# before the agent starts. Which endpoints are allowed is decided in Go
-# (internal/network Mode.Apply) and arrives in ISOLATE_EGRESS as
+# before the agent starts. Which ports are allowed is decided in Go (the
+# profile's network mode and services, rendered by internal/container's
+# runtime from Spec.Net) and arrives in ISOLATE_EGRESS as
 # space-separated proto:host=ip:port entries; this file is only the
 # mechanism and knows nothing about modes.
 #
 # The caller sets, before calling install_egress_firewall:
 #   hosts_file  where host names are pinned (/etc/hosts)
 #   ipv6        true if the container has IPv6, else false
-# internal/network's firewall tests run this file with fake iptables.
+# internal/container's firewall tests run this file with fake iptables.
 
 # $1 is iptables or ip6tables. The limit stops a retry loop flooding the log.
 log_dropped() {
@@ -101,9 +102,10 @@ lock_egress() {
   fi
 }
 
-# install_egress_firewall locks egress to ISOLATE_EGRESS, which Mode.Apply
-# sets for any mode with a Firewall; unset means the mode has none. Set
-# but empty denies all egress but loopback: a firewall that allows nothing.
+# install_egress_firewall locks egress to ISOLATE_EGRESS, which isolate's
+# runtime (internal/container runArgs) sets from Spec.Net.Egress for a run in
+# a confined network mode; unset means the run has no firewall. Set but
+# empty denies all egress but loopback: a firewall that allows nothing.
 install_egress_firewall() {
   if [ "${ISOLATE_EGRESS+set}" = set ]; then
     lock_egress "$ISOLATE_EGRESS"

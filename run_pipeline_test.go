@@ -5,18 +5,22 @@ import (
 	"context"
 	"errors"
 	"io"
+	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"reflect"
+	"strconv"
 	"strings"
 	"testing"
 	"testing/fstest"
 
 	"github.com/dklassen/isolate/internal/agent"
 	"github.com/dklassen/isolate/internal/container"
+	"github.com/dklassen/isolate/internal/network"
 	"github.com/dklassen/isolate/internal/ollama"
 	"github.com/dklassen/isolate/internal/planner"
+	"github.com/dklassen/isolate/internal/service"
 )
 
 // Errors the recordingRuntime fake returns; sentinels so tests can match
@@ -67,7 +71,11 @@ func pipelinePlanner(t *testing.T) (pl planner.Planner, bin string) {
 		t.Fatalf("chmod fake container: %v", err)
 	}
 	t.Setenv("PATH", binDir)
-	return planner.New(pipelineAssets, pipelineAgents(t), pipelineOllama), bin
+	p, err := planner.New(pipelineAssets, pipelineAgents(t), pipelineOllama)
+	if err != nil {
+		t.Fatalf("planner.New: %v", err)
+	}
+	return p, bin
 }
 
 // pipelineAssets ships a file for pi's default profile: a profile that
@@ -84,7 +92,7 @@ func pipelineAgents(t *testing.T) agent.Harnesses {
 	if err != nil {
 		t.Fatal(err)
 	}
-	def, err := agent.NewProfile(agent.WithModels(
+	def, err := agent.NewProfile(agent.WithNetwork(network.Services()), agent.WithServices(ollama.ServiceName), agent.WithModels(
 		agent.Default(ollama.Named("test-model:1")),
 		ollama.Named("test-other:1"),
 	))
@@ -101,6 +109,16 @@ type fakeOllama []ollama.Model
 
 func (f fakeOllama) Models(context.Context) ([]ollama.Model, error) { return f, nil }
 
+// pipelinePort is where fakeOllama listens: not Ollama's default.
+const pipelinePort = 21434
+
+func (fakeOllama) Name() service.Name { return ollama.ServiceName }
+func (fakeOllama) Port() int          { return pipelinePort }
+
+func (fakeOllama) OpenAIURL(host string) string {
+	return "http://" + net.JoinHostPort(host, strconv.Itoa(pipelinePort)) + "/v1"
+}
+
 // pipelineOllama holds both of pipelineAgents' models.
 var pipelineOllama = fakeOllama{{Name: "test-model:1"}, {Name: "test-other:1"}}
 
@@ -111,10 +129,9 @@ func TestRunPipelineChecksThenRuns(t *testing.T) {
 	var gotBin string
 	var out bytes.Buffer
 	code, err := runPipeline(context.Background(), pl, planner.RunRequest{
-		Folder:  dir,
-		Agent:   "pi",
-		Network: "ollama",
-		Memory:  "4g",
+		Folder: dir,
+		Agent:  "pi",
+		Memory: "4g",
 	}, func(b string) container.Runtime { gotBin = b; return rt }, &out)
 	if err != nil {
 		t.Fatalf("runPipeline: %v", err)
@@ -131,7 +148,7 @@ func TestRunPipelineChecksThenRuns(t *testing.T) {
 	if !reflect.DeepEqual(rt.checked[0], rt.ran[0]) {
 		t.Fatal("Run spec != Check spec")
 	}
-	for _, want := range []string{"--- Container Sandbox Active ---", "Isolating to:", "Network: ollama", "Models: 2\n"} {
+	for _, want := range []string{"--- Container Sandbox Active ---", "Isolating to:", "Network: services: host only, no internet, firewalled to ollama (tcp/21434)\n", "Models: 2\n"} {
 		if !strings.Contains(out.String(), want) {
 			t.Fatalf("banner missing %q; got %q", want, out.String())
 		}
@@ -144,10 +161,9 @@ func TestRunPipelineCheckFailureStopsBeforeRun(t *testing.T) {
 	pl, _ := pipelinePlanner(t)
 	var out bytes.Buffer
 	code, err := runPipeline(context.Background(), pl, planner.RunRequest{
-		Folder:  dir,
-		Agent:   "pi",
-		Network: "ollama",
-		Memory:  "4g",
+		Folder: dir,
+		Agent:  "pi",
+		Memory: "4g",
 	}, func(string) container.Runtime { return rt }, &out)
 	if err == nil || err.Error() != "check failed" {
 		t.Fatalf("err = %v, want %q", err, "check failed")
@@ -169,10 +185,9 @@ func TestRunPipelineRunErrorSurfaced(t *testing.T) {
 	pl, _ := pipelinePlanner(t)
 	var out bytes.Buffer
 	code, err := runPipeline(context.Background(), pl, planner.RunRequest{
-		Folder:  dir,
-		Agent:   "pi",
-		Network: "ollama",
-		Memory:  "4g",
+		Folder: dir,
+		Agent:  "pi",
+		Memory: "4g",
 	}, func(string) container.Runtime { return rt }, &out)
 	if err == nil || err.Error() != "run failed" {
 		t.Fatalf("err = %v, want %q", err, "run failed")
@@ -194,9 +209,8 @@ func TestRunPipelinePassesThroughExitCode(t *testing.T) {
 	}
 	pl, _ := pipelinePlanner(t)
 	code, err := runPipeline(context.Background(), pl, planner.RunRequest{
-		Folder:  t.TempDir(),
-		Agent:   "pi",
-		Network: "ollama",
+		Folder: t.TempDir(),
+		Agent:  "pi",
 	}, func(string) container.Runtime { return &recordingRuntime{runErr: runErr} }, io.Discard)
 	if err != nil {
 		t.Fatalf("runPipeline: %v", err)
@@ -226,10 +240,9 @@ func TestRunPipelineCanceledContextSurfacesCancellation(t *testing.T) {
 	pl, _ := pipelinePlanner(t)
 	var out bytes.Buffer
 	code, err := runPipeline(ctx, pl, planner.RunRequest{
-		Folder:  dir,
-		Agent:   "pi",
-		Network: "ollama",
-		Memory:  "4g",
+		Folder: dir,
+		Agent:  "pi",
+		Memory: "4g",
 	}, func(string) container.Runtime { return rt }, &out)
 	if !errors.Is(err, context.Canceled) {
 		t.Fatalf("err = %v, want context.Canceled", err)

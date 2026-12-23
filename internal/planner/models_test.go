@@ -4,15 +4,18 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"net"
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
 	"github.com/dklassen/isolate/internal/agent"
 	"github.com/dklassen/isolate/internal/ollama"
 	"github.com/dklassen/isolate/internal/planner"
+	"github.com/dklassen/isolate/internal/service"
 )
 
 // fakeCatalog is an Ollama server with a fixed set of models, or one that
@@ -24,12 +27,22 @@ type fakeCatalog struct {
 
 func (f fakeCatalog) Models(context.Context) ([]ollama.Model, error) { return f.models, f.err }
 
-func planWithCatalog(t *testing.T, catalog ollama.Catalog, req planner.RunRequest) (planner.Planned, error) {
+// fakePort is where fakeCatalog listens: not Ollama's default, so nothing
+// that hard-codes 11434 can pass for reading the catalog.
+const fakePort = 21434
+
+func (fakeCatalog) Name() service.Name { return ollama.ServiceName }
+func (fakeCatalog) Port() int          { return fakePort }
+
+func (fakeCatalog) OpenAIURL(host string) string {
+	return "http://" + net.JoinHostPort(host, strconv.Itoa(fakePort)) + "/v1"
+}
+
+func planWithCatalog(t *testing.T, catalog service.Service, req planner.RunRequest) (planner.Planned, error) {
 	t.Helper()
 	okLookPath := func(string) (string, error) { return "/usr/bin/container", nil }
 	req.Agent = "pi"
-	req.Network = "open"
-	return planner.NewForTest(okLookPath, nil, stateAssets(), fixtureAgents(t), catalog).Plan(t.Context(), req) //nolint:wrapcheck // test helper
+	return newPlanner(t, okLookPath, nil, stateAssets(), fixtureAgents(t), catalog).Plan(t.Context(), req) //nolint:wrapcheck // test helper
 }
 
 // storeModelIDs reads the model IDs from the models.json written to the
@@ -171,8 +184,8 @@ func TestPlanPassesContextToOllama(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 	okLookPath := func(string) (string, error) { return "/usr/bin/container", nil }
-	_, err := planner.NewForTest(okLookPath, nil, stateAssets(), fixtureAgents(t), ctxCatalog{fixtureServer()}).
-		Plan(ctx, planner.RunRequest{Folder: folder, Agent: "pi", Network: "open"})
+	_, err := newPlanner(t, okLookPath, nil, stateAssets(), fixtureAgents(t), ctxCatalog{fixtureServer()}).
+		Plan(ctx, planner.RunRequest{Folder: folder, Agent: "pi"})
 	if !errors.Is(err, context.Canceled) {
 		t.Fatalf("err = %v, want context.Canceled", err)
 	}
@@ -184,8 +197,8 @@ func TestPlanPassesContextToOllama(t *testing.T) {
 func TestPlanSkipsModelResolutionWhenProfileOptsOut(t *testing.T) {
 	stateEnv(t)
 	okLookPath := func(string) (string, error) { return "/usr/bin/container", nil }
-	pl, err := planner.NewForTest(okLookPath, nil, nil, fixtureAgents(t), fakeCatalog{err: ollama.ErrUnreachable}).
-		Plan(t.Context(), planner.RunRequest{Folder: folderIn(t), Agent: "claude", Network: "open"})
+	pl, err := newPlanner(t, okLookPath, nil, nil, fixtureAgents(t), fakeCatalog{err: ollama.ErrUnreachable}).
+		Plan(t.Context(), planner.RunRequest{Folder: folderIn(t), Agent: "claude"})
 	if err != nil {
 		t.Fatalf("Plan: %v", err)
 	}
@@ -202,8 +215,8 @@ func TestPlanRefusesModelProfileWithoutStore(t *testing.T) {
 	okLookPath := func(string) (string, error) { return "/usr/bin/container", nil }
 	// stateAssets ships files for pi/default only, not pi/ablated. The
 	// catalog is down, so a refusal that came from Ollama would show here.
-	_, err := planner.NewForTest(okLookPath, nil, stateAssets(), fixtureAgents(t), fakeCatalog{err: ollama.ErrUnreachable}).
-		Plan(t.Context(), planner.RunRequest{Folder: folder, Agent: "pi", Network: "open", Profile: "ablated"})
+	_, err := newPlanner(t, okLookPath, nil, stateAssets(), fixtureAgents(t), fakeCatalog{err: ollama.ErrUnreachable}).
+		Plan(t.Context(), planner.RunRequest{Folder: folder, Agent: "pi", Profile: "ablated"})
 	if err == nil || !strings.Contains(err.Error(), `--profile "ablated"`) || !strings.Contains(err.Error(), "ships no files") {
 		t.Fatalf("Plan err = %v, want it to name the profile and say it ships no files", err)
 	}
@@ -254,8 +267,8 @@ func TestPlanPassesModelThroughWhenResolutionSkipped(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			stateEnv(t)
-			pl, err := planner.NewForTest(okLookPath, nil, nil, fixtureAgents(t), fakeCatalog{err: ollama.ErrUnreachable}).Plan(t.Context(), planner.RunRequest{
-				Folder: folderIn(t), Agent: "claude", Network: "open",
+			pl, err := newPlanner(t, okLookPath, nil, nil, fixtureAgents(t), fakeCatalog{err: ollama.ErrUnreachable}).Plan(t.Context(), planner.RunRequest{
+				Folder: folderIn(t), Agent: "claude",
 				Model: tt.model,
 			})
 			if err != nil {
@@ -294,8 +307,8 @@ func TestPlanNamesTheModelThroughTheAgentCatalog(t *testing.T) {
 	pi.Models = prefixingCatalog{pi.Models}
 	agents["pi"] = &pi
 	okLookPath := func(string) (string, error) { return "/usr/bin/container", nil }
-	pl, err := planner.NewForTest(okLookPath, nil, stateAssets(), agents, fixtureServer()).
-		Plan(t.Context(), planner.RunRequest{Folder: folderIn(t), Agent: "pi", Network: "open"})
+	pl, err := newPlanner(t, okLookPath, nil, stateAssets(), agents, fixtureServer()).
+		Plan(t.Context(), planner.RunRequest{Folder: folderIn(t), Agent: "pi"})
 	if err != nil {
 		t.Fatalf("Plan: %v", err)
 	}

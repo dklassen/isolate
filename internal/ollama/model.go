@@ -1,9 +1,6 @@
 package ollama
 
-import (
-	"context"
-	"slices"
-)
+import "slices"
 
 // Capability is something Ollama reports a model can do.
 type Capability string
@@ -30,8 +27,3 @@ type Model struct {
 
 // Can reports whether Ollama says m has capability c.
 func (m Model) Can(c Capability) bool { return slices.Contains(m.Capabilities, c) }
-
-// Catalog lists the models installed on an Ollama server.
-type Catalog interface {
-	Models(ctx context.Context) ([]Model, error)
-}

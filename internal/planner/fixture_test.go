@@ -1,12 +1,16 @@
 package planner_test
 
 import (
+	iofs "io/fs"
 	"slices"
 	"testing"
+	"time"
 
 	"github.com/dklassen/isolate/internal/agent"
 	"github.com/dklassen/isolate/internal/network"
 	"github.com/dklassen/isolate/internal/ollama"
+	"github.com/dklassen/isolate/internal/planner"
+	"github.com/dklassen/isolate/internal/service"
 )
 
 // The planner tests' own models and profiles: changing the profiles isolate
@@ -35,15 +39,16 @@ func fixtureAgents(t *testing.T) agent.Harnesses {
 	}
 	pi := *builtin["pi"]
 	pi.Profiles = map[string]agent.Profile{
-		"default": profile(t, agent.WithSharedInstructions(), agent.WithModels(
+		"default": profile(t, agent.WithSharedInstructions(), agent.WithNetwork(network.Services()), agent.WithServices(ollama.ServiceName), agent.WithModels(
 			agent.Default(ollama.Pinned(fixtureDefault, fixtureDefaultDigest)),
 			ollama.Pinned(fixtureOther, fixtureOtherDigest),
 		)),
-		"ablated": profile(t, agent.WithModels(agent.Default(ollama.Named(fixtureAblated))), agent.WithNetwork(network.Ollama)),
+		"ablated": profile(t, agent.WithModels(agent.Default(ollama.Named(fixtureAblated))), agent.WithNetwork(network.Services()), agent.WithServices(ollama.ServiceName)),
 	}
 	claude := *builtin["claude"]
 	claude.Profiles = map[string]agent.Profile{
-		"default": profile(t, agent.WithSharedInstructions(), agent.WithoutModelResolution()),
+		"default": profile(t, agent.WithSharedInstructions(), agent.WithoutModelResolution(), agent.WithNetwork(network.Open())),
+		"host":    profile(t, agent.WithoutModelResolution(), agent.WithNetwork(network.Host())),
 	}
 	return agent.Harnesses{"pi": &pi, "claude": &claude}
 }
@@ -87,4 +92,14 @@ func (f fakeCatalog) withDigest(name, digest string) fakeCatalog {
 		}
 	}
 	return f
+}
+
+// newPlanner is NewForTest, failing the test if New's checks refuse.
+func newPlanner(t *testing.T, lookPath func(string) (string, error), now func() time.Time, assets iofs.FS, agents planner.Agents, services ...service.Service) planner.Planner {
+	t.Helper()
+	p, err := planner.NewForTest(lookPath, now, assets, agents, services...)
+	if err != nil {
+		t.Fatalf("NewForTest: %v", err)
+	}
+	return p
 }
