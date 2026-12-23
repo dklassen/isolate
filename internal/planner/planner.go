@@ -28,9 +28,8 @@ var (
 	errBadMountPath = errors.New("must not contain ':' or newlines (container's -v mount syntax would misparse it)")
 	errNotDir       = errors.New("is not a directory")
 	errHoldsState   = errors.New("overlaps isolate's own state, which would be mounted into the run; pick a path that neither contains it nor is inside it")
-	// errNoStore: a profile that resolves models needs a store to write its
-	// catalog into; without one the agent could fall back to any model.
-	errNoStore = errors.New("resolves models but ships no files to build its store from, so its model catalog can't be written")
+	// errNoAssets is a Planner built without the files stores are built from.
+	errNoAssets = errors.New("no assets to build stores from")
 	// errNoContainerBin is what Plan returns when the container CLI is not
 	// installed; must(err) prints this verbatim, matching the fatalf
 	// wording the pre-planner pipeline used.
@@ -55,13 +54,6 @@ type RunRequest struct {
 	// "qwen3-coder:30b") for a profile that resolves models; "" means the
 	// profile's default model, or none for a profile that skips resolution.
 	Model string
-
-	// FirewallLog is an existing host directory where each run gets its
-	// own <time>-<agent>-<suffix> subdirectory for firewall drop logs.
-	// "" means isolate's own data dir (<data>/isolate/firewall) for a run
-	// with a firewall (a profile in the services mode), and no log
-	// otherwise.
-	FirewallLog string
 
 	// SecretsFiles are host key=value credential files passed to the
 	// container via `container run --env-file` (--secrets-file, a
@@ -128,7 +120,7 @@ type Planner struct {
 	// services are the host services runs may be granted.
 	services service.Set
 	// assets holds the files central config stores are built from: each
-	// profile's files and the shared skills and instructions; nil means none.
+	// profile's files and the shared skills and instructions.
 	assets iofs.FS
 }
 
@@ -136,14 +128,18 @@ type Planner struct {
 // for the container CLI, time.Now for run-log dir stamps, and assets, laid
 // out as agents/<agent>/profiles/<name>/{initial,managed} plus shared/.
 // agents is the registry runs name agents from; services are the host
-// services runs may reach. New fails if the services can't form a
-// service.Set (nil, duplicate name or port), if any profile in agents names a
-// service that isn't one of them, or if a profile's model service (the one
-// its models come from, agent.Profile.ModelService) can't serve models: a
-// typo in a profile stops isolate at startup, not on the first run of that
-// profile. The planner names no service itself. Tests inside this package
+// services runs may reach. New fails without assets (each folder × agent ×
+// profile store is built from them; a profile may ship no files), if the
+// services can't form a service.Set (nil, duplicate name or port), if any
+// profile in agents names a service that isn't one of them, or if a
+// profile's model service (the one its models come from,
+// agent.Profile.ModelService) can't serve models: a typo in a profile stops
+// isolate at startup, not on the first run of that profile. The planner names no service itself. Tests inside this package
 // override the deps via their own constructor.
 func New(assets iofs.FS, agents Agents, services ...service.Service) (Planner, error) {
+	if assets == nil {
+		return Planner{}, errNoAssets
+	}
 	set, err := service.NewSet(services...)
 	if err != nil {
 		return Planner{}, fmt.Errorf("host services: %w", err)
@@ -197,11 +193,11 @@ type Planned struct {
 	Access network.Access
 	// AbsTarget is the resolved, symlink-resolved <folder>.
 	AbsTarget string
-	// RunLogDir is this run's firewall log directory, or "" when the run
-	// has no firewall and --firewall-log was not given.
+	// RunLogDir is this run's firewall log directory, beside the store and
+	// outside its mount, or "" when the run has no firewall.
 	RunLogDir string
-	// StateDir is the folder's central config store mounted as the agent's
-	// config dir, or "" when the profile ships no files to build one from.
+	// StateDir is the central config store for the run's folder × agent ×
+	// profile, mounted as the agent's config dir; never "".
 	StateDir string
 	// Models are the models the run may use: the allowed ones the Ollama
 	// server has. nil when the profile skips model resolution.
@@ -251,14 +247,6 @@ func (p Planner) Plan(ctx context.Context, req RunRequest) (Planned, error) {
 	if c.EnvFiles, err = resolveSecretsFiles(req.SecretsFiles); err != nil {
 		return Planned{}, err
 	}
-	fwLog, err := planFirewallLog(req.FirewallLog, access.Confined())
-	if err != nil {
-		return Planned{}, err
-	}
-	hasFiles, err := p.storeFiles(ag, prof)
-	if err != nil {
-		return Planned{}, err
-	}
 	models, err := p.resolveModels(ctx, ag, prof, req.Model, c.Host.Alias)
 	if err != nil {
 		return Planned{}, err
@@ -270,19 +258,16 @@ func (p Planner) Plan(ctx context.Context, req RunRequest) (Planned, error) {
 		return Planned{}, errNoContainerBin
 	}
 
-	stateDir, mounts, err := p.configMounts(ag, prof, hasFiles, absTarget)
+	stateDir, err := p.agentState(ag, prof, absTarget, models)
 	if err != nil {
 		return Planned{}, err
 	}
-	if err := models.write(stateDir); err != nil {
-		return Planned{}, err
-	}
-	c.Mounts = append(c.Mounts, mounts...)
-	runLogDir, err := fwLog.newRunDir(ag.Name, p.now())
-	if err != nil {
-		return Planned{}, err
-	}
-	if !runLogDir.IsZero() {
+	c.Mounts = append(c.Mounts, container.Mount{Host: stateDir, Target: ag.ConfigDir})
+	var runLogDir realpath.Path
+	if access.Confined() {
+		if runLogDir, err = newRunLogDir(stateDir, p.now()); err != nil {
+			return Planned{}, err
+		}
 		c.Mounts = append(c.Mounts, bind(runLogDir, container.FirewallLogDir))
 	}
 
@@ -333,8 +318,7 @@ func requireDir(p realpath.Path) error {
 // resolveHostPath returns where a user-chosen host path to mount really is,
 // refusing one that can't be mounted or that overlaps isolate's own state.
 // Only <folder> is mounted this way; a new flag that mounts a host path must
-// go through here too. --firewall-log is exempt on purpose (resolveFirewallLog)
-// and --secrets-file is read, never mounted.
+// go through here too. --secrets-file is read, never mounted.
 func resolveHostPath(path string) (realpath.Path, error) {
 	resolved, err := realpath.Resolve(path)
 	if err != nil {
@@ -420,109 +404,16 @@ func resolveSecretsFile(path string) (realpath.Path, error) {
 	return resolved, nil
 }
 
-// firewallLog is where a run's firewall log dir goes, settled while Plan only
-// checks and created once every check has passed. The zero value means the
-// run keeps no log.
-type firewallLog struct {
-	// explicit is an existing --firewall-log directory.
-	explicit realpath.Path
-	// fallback is isolate's own log dir, used when the run has a firewall
-	// and no --firewall-log; it may not exist yet.
-	fallback string
-}
-
-// planFirewallLog checks where the run's firewall log will go without
-// writing anything: flag, if given (for any network mode, as before the
-// default existed), else isolate's data dir for a run with a firewall, else
-// nowhere.
-func planFirewallLog(flag string, firewalled bool) (firewallLog, error) {
-	switch {
-	case flag != "":
-		explicit, err := resolveFirewallLog(flag)
-		return firewallLog{explicit: explicit}, err
-	case firewalled:
-		fallback, err := defaultFirewallLog()
-		return firewallLog{fallback: fallback}, err
-	}
-	return firewallLog{}, nil
-}
-
-// newRunDir creates this run's own log dir, and the default parent if that
-// is the one in use. It returns the zero Path when the run keeps no log.
-func (f firewallLog) newRunDir(ag string, now time.Time) (realpath.Path, error) {
-	parent := f.explicit
-	if f.fallback != "" {
-		var err error
-		if parent, err = createFirewallLog(f.fallback); err != nil {
-			return realpath.Path{}, err
-		}
-	}
-	if parent.IsZero() {
-		return realpath.Path{}, nil
-	}
-	return newRunLogDir(parent, ag, now)
-}
-
-// resolveFirewallLog returns where an existing --firewall-log directory
-// really is. Unlike resolveHostPath, it does not refuse isolate's own state:
-// only a fresh per-run subdir of it is mounted, and the default log dir is
-// inside the data dir on purpose.
-func resolveFirewallLog(path string) (realpath.Path, error) {
-	resolved, err := realpath.Resolve(path)
-	if err != nil {
-		return realpath.Path{}, fmt.Errorf("--firewall-log: %w", err)
-	}
-	if err := checkMountHostPath(resolved.String()); err != nil {
-		return realpath.Path{}, fmt.Errorf("--firewall-log: %w", err)
-	}
-	if err := requireDir(resolved); err != nil {
-		return realpath.Path{}, fmt.Errorf("--firewall-log: %w", err)
-	}
-	return resolved, nil
-}
-
-// defaultFirewallLog is where runs with a firewall keep their logs when
-// --firewall-log is not given: beside the folders' stores in isolate's data
-// dir, which no run may mount. Only each run's own subdir of it is mounted.
-func defaultFirewallLog() (string, error) {
-	data, err := dataDir()
-	if err != nil {
-		return "", fmt.Errorf("firewall log: %w", err)
-	}
-	dir := filepath.Join(data, "firewall")
-	if err := checkMountHostPath(dir); err != nil {
-		return "", fmt.Errorf("firewall log: %w", err)
-	}
-	return dir, nil
-}
-
-// createFirewallLog creates the default firewall log dir, private like the
-// rest of isolate's data dir, and returns where it really is.
-func createFirewallLog(dir string) (realpath.Path, error) {
-	if err := os.MkdirAll(dir, 0o700); err != nil {
+func newRunLogDir(stateDir string, now time.Time) (realpath.Path, error) {
+	parent := filepath.Join(filepath.Dir(stateDir), "."+filepath.Base(stateDir)+".firewall")
+	if err := os.MkdirAll(parent, 0o700); err != nil {
 		return realpath.Path{}, fmt.Errorf("firewall log: %w", err)
 	}
-	resolved, err := realpath.Resolve(dir)
-	if err != nil {
-		return realpath.Path{}, fmt.Errorf("firewall log: %w", err)
-	}
-	if err := checkMountHostPath(resolved.String()); err != nil {
-		return realpath.Path{}, fmt.Errorf("firewall log: %w", err)
-	}
-	return resolved, nil
-}
-
-// newRunLogDir creates this run's own subdirectory of the firewall log
-// directory, so concurrent runs never share a file and each container sees
-// only its own log. Names sort by start time in UTC, like ulogd's
-// timestamps; the suffix separates runs started in the same second.
-func newRunLogDir(parent realpath.Path, ag string, now time.Time) (realpath.Path, error) {
 	suffix := make([]byte, 2)
 	if _, err := rand.Read(suffix); err != nil {
 		return realpath.Path{}, fmt.Errorf("firewall log: %w", err)
 	}
-	name := now.UTC().Format("20060102T150405Z") + "-" + ag + "-" + hex.EncodeToString(suffix)
-	dir := filepath.Join(parent.String(), name)
+	dir := filepath.Join(parent, now.UTC().Format("20060102T150405Z")+"-"+hex.EncodeToString(suffix))
 	if err := os.Mkdir(dir, 0o750); err != nil {
 		return realpath.Path{}, fmt.Errorf("firewall log: %w", err)
 	}

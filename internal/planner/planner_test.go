@@ -49,9 +49,10 @@ func TestPlan(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	claudeProjects := container.Mount{
-		Host:   filepath.Join(dataHome, "isolate", "projects", storeKey(resolvedFolder), "claude", "default", "projects"),
-		Target: claude.ProjectsDir,
+	// claude's profiles ship no files in this fixture: its store starts empty.
+	claudeStore := container.Mount{
+		Host:   filepath.Join(dataHome, "isolate", "projects", storeKey(resolvedFolder), "claude", "default"),
+		Target: claude.ConfigDir,
 	}
 	// pi's profiles ship files (ablatedAssets), so a pi run mounts its store.
 	piStore := container.Mount{
@@ -97,11 +98,11 @@ func TestPlan(t *testing.T) {
 		},
 		check: func(t *testing.T, _ planner.RunRequest, c container.Spec) {
 			t.Helper()
-			// The firewall log goes to a fresh, randomly named dir in the
-			// data dir, so it is checked apart from the rest of the spec.
+			// The firewall log goes to a fresh, randomly named dir beside
+			// the store, so it is checked apart from the rest of the spec.
 			fwMount := c.Mounts[len(c.Mounts)-1]
-			if fwMount.Target != container.FirewallLogDir || filepath.Dir(fwMount.Host) != filepath.Join(resolvedData, "isolate", "firewall") {
-				t.Fatalf("last mount = %+v, want a run dir in the default firewall log dir", fwMount)
+			if fwMount.Target != container.FirewallLogDir || filepath.Dir(fwMount.Host) != filepath.Join(resolvedData, "isolate", "projects", storeKey(resolvedFolder), "pi", ".default.firewall") {
+				t.Fatalf("last mount = %+v, want a run dir beside pi/default's store", fwMount)
 			}
 			c.Mounts = c.Mounts[:len(c.Mounts)-1]
 			want := container.Spec{
@@ -119,7 +120,7 @@ func TestPlan(t *testing.T) {
 			}
 		},
 	}, {
-		name: "claude without profile files keeps projects per folder",
+		name: "claude without profile files gets a store all the same",
 		req: planner.RunRequest{
 			Folder: folder, Agent: "claude", Memory: "4g",
 		},
@@ -130,7 +131,7 @@ func TestPlan(t *testing.T) {
 			Net: container.Net{Network: container.DefaultNetwork()},
 			Mounts: []container.Mount{
 				{Host: resolvedFolder, Target: "/workspace"},
-				claudeProjects,
+				claudeStore,
 			},
 			Memory:  "4g",
 			Command: []string{"claude"},
@@ -156,17 +157,9 @@ func TestPlan(t *testing.T) {
 		req:     planner.RunRequest{Folder: colonDir, Agent: "pi"},
 		wantMsg: "must not contain",
 	}, {
-		name:    "firewall-log parent missing",
-		req:     planner.RunRequest{Folder: folder, Agent: "pi", FirewallLog: filepath.Join(dir, "nofirewall")},
-		wantMsg: "does not exist",
-	}, {
-		name:    "firewall-log parent is a file",
-		req:     planner.RunRequest{Folder: folder, Agent: "pi", FirewallLog: plainFile},
-		wantMsg: "is not a directory",
-	}, {
-		name: "firewall-log dir is mounted and unique per run",
+		name: "firewall log dir is mounted and unique per run",
 		req: planner.RunRequest{
-			Folder: folder, Agent: "pi", Memory: "4g", FirewallLog: fwParent,
+			Folder: folder, Agent: "pi", Memory: "4g",
 		},
 		lookPath: okLookPath,
 		now:      fixedNow,

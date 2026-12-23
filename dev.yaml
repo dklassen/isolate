@@ -73,8 +73,7 @@ commands:
     desc: "Run isolate with the pi agent (usage: dev run <folder> [isolate flags])"
     # No secrets file: offline, the agent can't use its tokens, only leak
     # them to the host services it can still reach. isolate always
-    # mounts the folder's own config store (README "Usage"). No
-    # --firewall-log: isolate keeps the log in its data dir by default.
+    # mounts the folder's own config store (README "Usage").
     depends: [system:check, bin:check]
     run: exec "./$ISOLATE_BIN" run --agent pi "$@"
 

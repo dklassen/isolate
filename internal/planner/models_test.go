@@ -9,8 +9,8 @@ import (
 	"path/filepath"
 	"slices"
 	"strconv"
-	"strings"
 	"testing"
+	"testing/fstest"
 
 	"github.com/dklassen/isolate/internal/agent"
 	"github.com/dklassen/isolate/internal/ollama"
@@ -197,31 +197,13 @@ func TestPlanPassesContextToOllama(t *testing.T) {
 func TestPlanSkipsModelResolutionWhenProfileOptsOut(t *testing.T) {
 	stateEnv(t)
 	okLookPath := func(string) (string, error) { return "/usr/bin/container", nil }
-	pl, err := newPlanner(t, okLookPath, nil, nil, fixtureAgents(t), fakeCatalog{err: ollama.ErrUnreachable}).
+	pl, err := newPlanner(t, okLookPath, nil, stateAssets(), fixtureAgents(t), fakeCatalog{err: ollama.ErrUnreachable}).
 		Plan(t.Context(), planner.RunRequest{Folder: folderIn(t), Agent: "claude"})
 	if err != nil {
 		t.Fatalf("Plan: %v", err)
 	}
 	if pl.Models != nil {
 		t.Errorf("Planned.Models = %q, want none resolved", pl.Models)
-	}
-}
-
-// A profile that resolves models but ships no files would get no store, so
-// its catalog could not be written and the agent could run any model: the
-// run is refused, before asking Ollama and before writing anything.
-func TestPlanRefusesModelProfileWithoutStore(t *testing.T) {
-	dataHome, folder := stateEnv(t)
-	okLookPath := func(string) (string, error) { return "/usr/bin/container", nil }
-	// stateAssets ships files for pi/default only, not pi/ablated. The
-	// catalog is down, so a refusal that came from Ollama would show here.
-	_, err := newPlanner(t, okLookPath, nil, stateAssets(), fixtureAgents(t), fakeCatalog{err: ollama.ErrUnreachable}).
-		Plan(t.Context(), planner.RunRequest{Folder: folder, Agent: "pi", Profile: "ablated"})
-	if err == nil || !strings.Contains(err.Error(), `--profile "ablated"`) || !strings.Contains(err.Error(), "ships no files") {
-		t.Fatalf("Plan err = %v, want it to name the profile and say it ships no files", err)
-	}
-	if _, err := os.Stat(filepath.Join(dataHome, "isolate", "projects")); !errors.Is(err, os.ErrNotExist) {
-		t.Errorf("stores exist (err %v), want nothing created", err)
 	}
 }
 
@@ -267,7 +249,7 @@ func TestPlanPassesModelThroughWhenResolutionSkipped(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			stateEnv(t)
-			pl, err := newPlanner(t, okLookPath, nil, nil, fixtureAgents(t), fakeCatalog{err: ollama.ErrUnreachable}).Plan(t.Context(), planner.RunRequest{
+			pl, err := newPlanner(t, okLookPath, nil, stateAssets(), fixtureAgents(t), fakeCatalog{err: ollama.ErrUnreachable}).Plan(t.Context(), planner.RunRequest{
 				Folder: folderIn(t), Agent: "claude",
 				Model: tt.model,
 			})
@@ -314,5 +296,44 @@ func TestPlanNamesTheModelThroughTheAgentCatalog(t *testing.T) {
 	}
 	if got, want := modelArg(pl.Spec.Command), "local:"+fixtureDefault; got != want {
 		t.Errorf("--model %q, want %q", got, want)
+	}
+}
+
+// A profile that resolves models but ships no files still has a store, so
+// its catalog is written there: the catalog never depends on the assets.
+func TestPlanModelProfileWithoutFilesWritesCatalogToStore(t *testing.T) {
+	stateEnv(t)
+	okLookPath := func(string) (string, error) { return "/usr/bin/container", nil }
+	pl, err := newPlanner(t, okLookPath, nil, fstest.MapFS{}, fixtureAgents(t), fixtureServer()).
+		Plan(t.Context(), planner.RunRequest{Folder: t.TempDir(), Agent: "pi"})
+	if err != nil {
+		t.Fatalf("Plan: %v", err)
+	}
+	if got := storeModelIDs(t, pl); !slices.Equal(got, []string{fixtureDefault, fixtureOther}) {
+		t.Fatalf("catalog = %v, want the allowed models the server has", got)
+	}
+}
+
+// Each folder × agent × profile store is built from the assets, so a Planner
+// without them is a wiring mistake, refused at startup rather than on the
+// first run.
+func TestNewRefusesNilAssets(t *testing.T) {
+	if _, err := planner.New(nil, fixtureAgents(t), fixtureServer()); err == nil {
+		t.Fatal("New succeeded with nil assets, want an error")
+	}
+}
+
+func TestPlanCatalogWinsOverShippedModelsFile(t *testing.T) {
+	stateEnv(t)
+	assets := stateAssets()
+	assets["agents/pi/profiles/default/managed/agent/models.json"] = &fstest.MapFile{Data: []byte(`{"providers":{"any":{"models":[{"id":"anything"}]}}}`)}
+	okLookPath := func(string) (string, error) { return "/usr/bin/container", nil }
+	pl, err := newPlanner(t, okLookPath, nil, assets, fixtureAgents(t), fixtureServer()).
+		Plan(t.Context(), planner.RunRequest{Folder: t.TempDir(), Agent: "pi"})
+	if err != nil {
+		t.Fatalf("Plan: %v", err)
+	}
+	if got := storeModelIDs(t, pl); !slices.Equal(got, []string{fixtureDefault, fixtureOther}) {
+		t.Fatalf("catalog = %v, want the resolved models, not the shipped file", got)
 	}
 }

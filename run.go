@@ -24,7 +24,6 @@ type runFlags struct {
 	profile      *string
 	agent        *string
 	model        *string
-	firewallLog  *string
 	secretsFiles *[]string
 	memory       *string
 }
@@ -39,7 +38,6 @@ const (
 	flagProfile     = "profile"
 	flagAgent       = "agent"
 	flagModel       = "model"
-	flagFirewallLog = "firewall-log"
 	flagSecretsFile = "secrets-file"
 	flagMemory      = "memory"
 )
@@ -50,7 +48,6 @@ func newRunFlags(fs *pflag.FlagSet) *runFlags {
 		profile:      fs.String(flagProfile, "", "Agent profile to run: its model, what it may reach on the network (mode and host services) and the files its per-folder store is built from (internal/agent; empty means \"default\"); --model may pick another model it allows, nothing overrides its network"),
 		agent:        fs.String(flagAgent, "pi", "Which agent to run inside the container (pi, claude)"),
 		model:        fs.String(flagModel, "", "Model passed to the agent as --model: an Ollama model name (e.g. qwen3-coder:30b) for a profile with a model allowlist, which must allow it; empty uses the profile's default model"),
-		firewallLog:  fs.String(flagFirewallLog, "", "Path to an existing host directory; each run creates its own <time>-<agent>-<suffix> subdirectory there, mounted at "+container.FirewallLogDir+", where packets dropped by the firewall are logged as JSON lines (firewall.json); empty means $XDG_DATA_HOME/isolate/firewall for a profile in the services mode (the one with a firewall), and no log for the others"),
 		memory:       fs.String(flagMemory, "4g", "Memory limit passed to 'container run --memory' (e.g. 4g); set empty to run without a limit"),
 		secretsFiles: fs.StringArray(flagSecretsFile, nil, "Path to a host file of key=value secrets (e.g. GH_TOKEN) passed through to the container via 'container run --env-file'. Deliberately not called --env-file: this is for credential files kept outside every folder you run, like ~/.config/isolate/secrets.env, not a project's ordinary .env. Repeatable. Never baked into the image or written anywhere by isolate itself."),
 	}
@@ -67,7 +64,6 @@ func buildRequest(rf *runFlags, folder string, agentArgs []string) (planner.RunR
 		Folder:       folder,
 		Agent:        *rf.agent,
 		Model:        *rf.model,
-		FirewallLog:  *rf.firewallLog,
 		SecretsFiles: *rf.secretsFiles,
 		Memory:       *rf.memory,
 		TTY:          stdinIsTTY(),
