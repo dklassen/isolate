@@ -174,13 +174,50 @@ func TestPlanStoreKeyFollowsSymlinks(t *testing.T) {
 	}
 }
 
-// A profile with no files in the assets builds no store: the fixture holds
-// only pi's.
-func TestPlanProfileWithoutFilesGetsNoStore(t *testing.T) {
-	_, folder := stateEnv(t)
+// A profile with no files in the assets still gets its folder × agent ×
+// profile store: whether one exists is not up to the assets. The fixture
+// holds only pi's profile files.
+func TestPlanProfileWithoutFilesGetsStore(t *testing.T) {
+	dataHome, folder := stateEnv(t)
+	claude, err := fixtureAgents(t).Lookup("claude")
+	if err != nil {
+		t.Fatal(err)
+	}
 	pl := mustPlan(t, stateAssets(), planner.RunRequest{Folder: folder, Agent: "claude"})
-	if pl.StateDir != "" {
-		t.Fatalf("StateDir = %s, want none for a profile without files", pl.StateDir)
+
+	resolved, err := filepath.EvalSymlinks(folder)
+	if err != nil {
+		t.Fatal(err)
+	}
+	store := filepath.Join(dataHome, "isolate", "projects", storeKey(resolved), "claude", "default")
+	if pl.StateDir != store {
+		t.Fatalf("StateDir = %q, want %s", pl.StateDir, store)
+	}
+	want := []container.Mount{
+		{Host: pl.AbsTarget, Target: "/workspace"},
+		{Host: store, Target: claude.ConfigDir},
+	}
+	if !slices.Equal(pl.Spec.Mounts, want) {
+		t.Fatalf("mounts = %v, want %v", pl.Spec.Mounts, want)
+	}
+	if info, err := os.Stat(store); err != nil || !info.IsDir() {
+		t.Fatalf("store %s not created (err %v)", store, err)
+	}
+}
+
+// Stores are per folder whether or not the profile ships files.
+func TestPlanProfileWithoutFilesGetsStorePerFolder(t *testing.T) {
+	stateEnv(t)
+	var stores []string
+	for _, name := range []string{"a", "b"} {
+		folder := filepath.Join(t.TempDir(), name)
+		if err := os.Mkdir(folder, 0o750); err != nil {
+			t.Fatal(err)
+		}
+		stores = append(stores, mustPlan(t, stateAssets(), planner.RunRequest{Folder: folder, Agent: "claude"}).StateDir)
+	}
+	if stores[0] == stores[1] {
+		t.Fatalf("two folders share store %s", stores[0])
 	}
 }
 
@@ -421,73 +458,6 @@ func storeKey(resolvedFolder string) string {
 	return filepath.Base(resolvedFolder) + "-" + hex.EncodeToString(sum[:8])
 }
 
-// A claude profile that ships no files gets no store as its config dir, but
-// its projects dir (memory, transcripts) is still kept per folder.
-func TestPlanClaudeGetsPerFolderProjectsDir(t *testing.T) {
-	dataHome := t.TempDir()
-	t.Setenv("XDG_DATA_HOME", dataHome)
-	claude, err := fixtureAgents(t).Lookup("claude")
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	projectsHost := func(folder string) string {
-		t.Helper()
-		resolved, err := filepath.EvalSymlinks(folder)
-		if err != nil {
-			t.Fatal(err)
-		}
-		return filepath.Join(dataHome, "isolate", "projects", storeKey(resolved), "claude", "default", "projects")
-	}
-	var hosts []string
-	for _, name := range []string{"a", "b"} {
-		folder := filepath.Join(t.TempDir(), name)
-		if err := os.Mkdir(folder, 0o750); err != nil {
-			t.Fatal(err)
-		}
-		pl := mustPlan(t, stateAssets(), planner.RunRequest{Folder: folder, Agent: "claude"})
-
-		want := []container.Mount{
-			{Host: pl.AbsTarget, Target: "/workspace"},
-			{Host: projectsHost(folder), Target: claude.ProjectsDir},
-		}
-		if !slices.Equal(pl.Spec.Mounts, want) {
-			t.Fatalf("mounts = %v, want %v", pl.Spec.Mounts, want)
-		}
-		if info, err := os.Stat(want[1].Host); err != nil || !info.IsDir() {
-			t.Fatalf("projects dir %s not created (err %v)", want[1].Host, err)
-		}
-		hosts = append(hosts, want[1].Host)
-	}
-	if hosts[0] == hosts[1] {
-		t.Fatalf("two folders share projects dir %s", hosts[0])
-	}
-}
-
-// A run whose profile ships files mounts the whole store, so the agent can
-// swap its projects dir for a link to any host dir; a later run whose
-// profile ships none mounts only that projects dir, and must mount a real
-// dir in the store, not the link.
-func TestPlanClaudeProjectsDirReplacesPlantedLink(t *testing.T) {
-	_, folder := stateEnv(t)
-	store := mustPlan(t, claudeAssets(), planner.RunRequest{Folder: folder, Agent: "claude"}).StateDir
-	outside := t.TempDir()
-	projects := filepath.Join(store, "projects")
-	replaceWithSymlink(t, projects, outside)
-
-	pl := mustPlan(t, stateAssets(), planner.RunRequest{Folder: folder, Agent: "claude"})
-
-	if got := pl.Spec.Mounts[len(pl.Spec.Mounts)-1].Host; got != projects {
-		t.Fatalf("projects mount host = %s, want %s", got, projects)
-	}
-	if info, err := os.Lstat(projects); err != nil || !info.IsDir() {
-		t.Errorf("projects dir is %v (err %v), want the link replaced by a real dir", info, err)
-	}
-	if entries, err := os.ReadDir(outside); err != nil || len(entries) != 0 {
-		t.Errorf("host dir holds %v (err %v), want it untouched", entries, err)
-	}
-}
-
 // claudeAssets adds a claude default profile to stateAssets.
 func claudeAssets() fstest.MapFS {
 	tmpls := stateAssets()
@@ -498,8 +468,8 @@ func claudeAssets() fstest.MapFS {
 
 // With a profile, claude's whole config dir is the folder's store: login,
 // settings, .claude.json and transcripts all persist per folder in one mount,
-// and transcripts kept by earlier runs (when only projects/ was mounted)
-// carry over, since that dir is the same one inside the store.
+// and transcripts already in the store (from runs before its profile shipped
+// files) carry over: writing the initial files keeps what is there.
 func TestPlanClaudeProfileMountsStoreAsConfigDir(t *testing.T) {
 	dataHome, folder := stateEnv(t)
 	claude, err := fixtureAgents(t).Lookup("claude")
@@ -535,18 +505,6 @@ func TestPlanClaudeProfileMountsStoreAsConfigDir(t *testing.T) {
 		if got := readFile(t, filepath.Join(store, filepath.FromSlash(file))); got != body {
 			t.Errorf("%s = %q, want %q", file, got, body)
 		}
-	}
-}
-
-func TestPlanClaudeWithoutConfigStillGetsProjectsDir(t *testing.T) {
-	_, folder := stateEnv(t)
-	claude, err := fixtureAgents(t).Lookup("claude")
-	if err != nil {
-		t.Fatal(err)
-	}
-	pl := mustPlan(t, stateAssets(), planner.RunRequest{Folder: folder, Agent: "claude"})
-	if len(pl.Spec.Mounts) != 2 || pl.Spec.Mounts[1].Target != claude.ProjectsDir {
-		t.Fatalf("mounts = %v, want only the folder and its projects dir", pl.Spec.Mounts)
 	}
 }
 

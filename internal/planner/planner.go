@@ -28,9 +28,8 @@ var (
 	errBadMountPath = errors.New("must not contain ':' or newlines (container's -v mount syntax would misparse it)")
 	errNotDir       = errors.New("is not a directory")
 	errHoldsState   = errors.New("overlaps isolate's own state, which would be mounted into the run; pick a path that neither contains it nor is inside it")
-	// errNoStore: a profile that resolves models needs a store to write its
-	// catalog into; without one the agent could fall back to any model.
-	errNoStore = errors.New("resolves models but ships no files to build its store from, so its model catalog can't be written")
+	// errNoAssets is a Planner built without the files stores are built from.
+	errNoAssets = errors.New("no assets to build stores from")
 	// errNoContainerBin is what Plan returns when the container CLI is not
 	// installed; must(err) prints this verbatim, matching the fatalf
 	// wording the pre-planner pipeline used.
@@ -128,7 +127,7 @@ type Planner struct {
 	// services are the host services runs may be granted.
 	services service.Set
 	// assets holds the files central config stores are built from: each
-	// profile's files and the shared skills and instructions; nil means none.
+	// profile's files and the shared skills and instructions.
 	assets iofs.FS
 }
 
@@ -136,14 +135,18 @@ type Planner struct {
 // for the container CLI, time.Now for run-log dir stamps, and assets, laid
 // out as agents/<agent>/profiles/<name>/{initial,managed} plus shared/.
 // agents is the registry runs name agents from; services are the host
-// services runs may reach. New fails if the services can't form a
-// service.Set (nil, duplicate name or port), if any profile in agents names a
-// service that isn't one of them, or if a profile's model service (the one
-// its models come from, agent.Profile.ModelService) can't serve models: a
-// typo in a profile stops isolate at startup, not on the first run of that
-// profile. The planner names no service itself. Tests inside this package
+// services runs may reach. New fails without assets (each folder × agent ×
+// profile store is built from them; a profile may ship no files), if the
+// services can't form a service.Set (nil, duplicate name or port), if any
+// profile in agents names a service that isn't one of them, or if a
+// profile's model service (the one its models come from,
+// agent.Profile.ModelService) can't serve models: a typo in a profile stops
+// isolate at startup, not on the first run of that profile. The planner names no service itself. Tests inside this package
 // override the deps via their own constructor.
 func New(assets iofs.FS, agents Agents, services ...service.Service) (Planner, error) {
+	if assets == nil {
+		return Planner{}, errNoAssets
+	}
 	set, err := service.NewSet(services...)
 	if err != nil {
 		return Planner{}, fmt.Errorf("host services: %w", err)
@@ -200,8 +203,8 @@ type Planned struct {
 	// RunLogDir is this run's firewall log directory, or "" when the run
 	// has no firewall and --firewall-log was not given.
 	RunLogDir string
-	// StateDir is the folder's central config store mounted as the agent's
-	// config dir, or "" when the profile ships no files to build one from.
+	// StateDir is the central config store for the run's folder × agent ×
+	// profile, mounted as the agent's config dir; never "".
 	StateDir string
 	// Models are the models the run may use: the allowed ones the Ollama
 	// server has. nil when the profile skips model resolution.
@@ -255,10 +258,6 @@ func (p Planner) Plan(ctx context.Context, req RunRequest) (Planned, error) {
 	if err != nil {
 		return Planned{}, err
 	}
-	hasFiles, err := p.storeFiles(ag, prof)
-	if err != nil {
-		return Planned{}, err
-	}
 	models, err := p.resolveModels(ctx, ag, prof, req.Model, c.Host.Alias)
 	if err != nil {
 		return Planned{}, err
@@ -270,14 +269,14 @@ func (p Planner) Plan(ctx context.Context, req RunRequest) (Planned, error) {
 		return Planned{}, errNoContainerBin
 	}
 
-	stateDir, mounts, err := p.configMounts(ag, prof, hasFiles, absTarget)
+	stateDir, err := p.agentState(ag, prof, absTarget)
 	if err != nil {
 		return Planned{}, err
 	}
 	if err := models.write(stateDir); err != nil {
 		return Planned{}, err
 	}
-	c.Mounts = append(c.Mounts, mounts...)
+	c.Mounts = append(c.Mounts, container.Mount{Host: stateDir, Target: ag.ConfigDir})
 	runLogDir, err := fwLog.newRunDir(ag.Name, p.now())
 	if err != nil {
 		return Planned{}, err

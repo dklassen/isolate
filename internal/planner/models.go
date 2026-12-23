@@ -2,7 +2,6 @@ package planner
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -70,23 +69,9 @@ func (p Planner) resolveModels(ctx context.Context, ag *agent.Harness, prof prof
 	return runModels{model: ag.Models.Ref(res.Run.Name), names: names, file: file, data: data}, nil
 }
 
-// errNoStoreForCatalog: a catalog (file != "") with no store to write it
-// into. Plan refuses such a run up front via storeFiles, but write enforces
-// the invariant itself so no caller can skip the catalog by passing "".
-var errNoStoreForCatalog = errors.New("model catalog has no store to write into")
-
-// write puts the catalog into the store at stateDir, replacing whatever is
-// there; with no catalog there is nothing to write. A catalog always has a
-// store: Plan refuses a profile that resolves models but has none, and
-// write refuses one passed "" rather than skipping it. Like every store
-// write it goes through an os.Root: the agent may have left a link where
-// the file belongs.
 func (m runModels) write(stateDir string) error {
 	if m.file == "" {
 		return nil
-	}
-	if stateDir == "" {
-		return fmt.Errorf("models: %w", errNoStoreForCatalog)
 	}
 	root, err := os.OpenRoot(stateDir)
 	if err != nil {

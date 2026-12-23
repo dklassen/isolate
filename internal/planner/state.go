@@ -14,7 +14,6 @@ import (
 	"strings"
 
 	"github.com/dklassen/isolate/internal/agent"
-	"github.com/dklassen/isolate/internal/container"
 	"github.com/dklassen/isolate/internal/realpath"
 )
 
@@ -60,31 +59,6 @@ const (
 	keepExisting
 )
 
-// configMounts resolves every config-related mount in mount order: the
-// folder's store as the config dir, then the per-folder projects dir nested
-// in it. It returns the store dir, or "" when the profile ships no files to
-// build one from (hasFiles false); Plan refuses that for a profile that
-// resolves models, whose catalog must be written into the store. No flag
-// mounts another config dir.
-func (p Planner) configMounts(ag *agent.Harness, prof profile, hasFiles bool, absTarget realpath.Path) (string, []container.Mount, error) {
-	var (
-		stateDir  string
-		configDir []container.Mount
-		err       error
-	)
-	if hasFiles {
-		if stateDir, err = p.agentState(ag, prof, absTarget); err != nil {
-			return "", nil, err
-		}
-		configDir = []container.Mount{{Host: stateDir, Target: ag.ConfigDir}}
-	}
-	projects, err := projectsMount(ag, prof.name, absTarget, stateDir)
-	if err != nil {
-		return "", nil, err
-	}
-	return stateDir, slices.Concat(configDir, projects), nil
-}
-
 // profile is the agent profile a run uses: its name, which keys its store,
 // and its settings.
 type profile struct {
@@ -108,41 +82,6 @@ func resolveProfile(ag *agent.Harness, name string) (profile, error) {
 	return profile{name: name, Profile: settings}, nil
 }
 
-// storeFiles reports whether ag's profile ships files to build its store
-// from, refusing a profile that resolves models but ships none: its catalog
-// is written into the store, and without one the agent could run any model.
-// This is the early refusal, before Ollama is asked; runModels.write
-// enforces the same invariant at the point of writing.
-func (p Planner) storeFiles(ag *agent.Harness, prof profile) (bool, error) {
-	hasFiles, err := p.hasFiles(ag, prof)
-	if err != nil {
-		return false, err
-	}
-	if prof.ResolvesModels() && !hasFiles {
-		return false, fmt.Errorf("--profile %q %w", prof.name, errNoStore)
-	}
-	return hasFiles, nil
-}
-
-// hasFiles reports whether the assets hold files for ag's profile: only then
-// is a store built from them.
-func (p Planner) hasFiles(ag *agent.Harness, prof profile) (bool, error) {
-	if p.assets == nil {
-		return false, nil
-	}
-	_, err := iofs.Stat(p.assets, path.Join(fmt.Sprintf(profilesDirFmt, ag.Name), prof.name))
-	if errors.Is(err, iofs.ErrNotExist) {
-		return false, nil
-	}
-	if err != nil {
-		return false, fmt.Errorf("agent state: %w", err)
-	}
-	return true, nil
-}
-
-// agentState returns absTarget's central config store for ag under the
-// profile, creating it with the initial files on first use and syncing
-// the isolate-owned files into it on every run.
 func (p Planner) agentState(ag *agent.Harness, prof profile, absTarget realpath.Path) (string, error) {
 	profDir := path.Join(fmt.Sprintf(profilesDirFmt, ag.Name), prof.name)
 	dir, err := storeDir(absTarget, ag.Name, prof.name)
@@ -159,60 +98,6 @@ func (p Planner) agentState(ag *agent.Harness, prof profile, absTarget realpath.
 		return "", fmt.Errorf("agent state: managed files into %s: %w", dir, err)
 	}
 	return dir, nil
-}
-
-// projectsMount gives an agent that keeps per-working-directory state inside
-// its config dir (ag.ProjectsDir) a per-folder dir there, at the path it
-// would have inside the folder's store, when the profile ships no files and
-// so the config dir is not a store. A run whose config dir is already the
-// folder's store needs no extra mount.
-func projectsMount(ag *agent.Harness, profileName string, absTarget realpath.Path, stateDir string) ([]container.Mount, error) {
-	if ag.ProjectsDir == "" || stateDir != "" {
-		return nil, nil
-	}
-	rel, err := filepath.Rel(ag.ConfigDir, ag.ProjectsDir)
-	if err != nil {
-		return nil, fmt.Errorf("agent state: %w", err)
-	}
-	store, err := storeDir(absTarget, ag.Name, profileName)
-	if err != nil {
-		return nil, err
-	}
-	dir := filepath.Join(store, rel)
-	if err := makeStoreDir(dir); err != nil {
-		return nil, fmt.Errorf("agent state: %w", err)
-	}
-	if err := recordFolder(absTarget); err != nil {
-		return nil, err
-	}
-	return []container.Mount{{Host: dir, Target: ag.ProjectsDir}}, nil
-}
-
-// makeStoreDir makes dir, under the store root, a real dir. It goes through
-// an os.Root on the store root, never a host path: an earlier run mounted
-// the store, so its agent may have left a link anywhere inside it, and a
-// link in dir's path is replaced, not followed.
-func makeStoreDir(dir string) error {
-	rootDir, err := stateRoot()
-	if err != nil {
-		return err
-	}
-	name, err := filepath.Rel(rootDir, dir)
-	if err != nil {
-		return fmt.Errorf("%w", err)
-	}
-	if err := os.MkdirAll(rootDir, 0o700); err != nil {
-		return fmt.Errorf("%w", err)
-	}
-	root, err := os.OpenRoot(rootDir)
-	if err != nil {
-		return fmt.Errorf("%w", err)
-	}
-	defer root.Close()
-	if err := ensureAncestors(root, name); err != nil {
-		return err
-	}
-	return ensureDir(root, name)
 }
 
 // storeDir is the store for absTarget, agent and profile; it is not created.
@@ -275,12 +160,6 @@ func folderKey(absTarget realpath.Path) string {
 	return filepath.Base(absTarget.String()) + "-" + hex.EncodeToString(sum[:8])
 }
 
-// writeInitial writes the src tree into dir, once. Completion is recorded in a
-// marker beside dir, outside the mount the agent can change, and not
-// inferred from dir existing: dir may already hold other state (claude's
-// projects mount creates it). Until the marker is written, every run copies
-// whatever initial files are still missing, keeping files already there, so an
-// interrupted write is finished by the next run rather than skipped.
 func writeInitial(assets iofs.FS, src, dir string) error {
 	marker := filepath.Join(filepath.Dir(dir), "."+filepath.Base(dir)+initialDoneSuffix)
 	if _, err := os.Stat(marker); err == nil {

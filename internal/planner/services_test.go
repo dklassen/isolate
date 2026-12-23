@@ -90,7 +90,7 @@ func TestNewReportsTheSameBadProfileEveryTime(t *testing.T) {
 	claude.Profiles = map[string]agent.Profile{"aa": bad("claude-aa")}
 	agents["pi"], agents["claude"] = &pi, &claude
 	for range 20 {
-		_, err := planner.NewForTest(okLookPath, nil, nil, agents, fixtureServer())
+		_, err := planner.NewForTest(okLookPath, nil, stateAssets(), agents, fixtureServer())
 		if err == nil || !strings.Contains(err.Error(), "claude/aa") || !strings.Contains(err.Error(), `"claude-aa"`) {
 			t.Fatalf("err = %v, want claude/aa's service", err)
 		}
@@ -210,7 +210,7 @@ func TestNewRefusesANilService(t *testing.T) {
 		"nil":       nil,
 		"typed nil": (*ollama.Client)(nil),
 	} {
-		if _, err := planner.NewForTest(okLookPath, nil, nil, fixtureAgents(t), catalog); err == nil {
+		if _, err := planner.NewForTest(okLookPath, nil, stateAssets(), fixtureAgents(t), catalog); err == nil {
 			t.Errorf("%s: NewForTest succeeded, want an error", name)
 		}
 	}
@@ -221,7 +221,7 @@ func TestNewRefusesANilService(t *testing.T) {
 // at startup, naming the first such profile (agent, then profile, name
 // order).
 func TestNewRefusesAModelServiceThatCannotServeModels(t *testing.T) {
-	_, err := planner.NewForTest(okLookPath, nil, nil, fixtureAgents(t), extraService{ollama.ServiceName, 11434})
+	_, err := planner.NewForTest(okLookPath, nil, stateAssets(), fixtureAgents(t), extraService{ollama.ServiceName, 11434})
 	if err == nil || !strings.Contains(err.Error(), "pi/ablated") || !strings.Contains(err.Error(), "models") {
 		t.Fatalf("err = %v, want pi/ablated refused for a model service that can't serve models", err)
 	}
@@ -232,7 +232,7 @@ func TestNewRefusesAModelServiceThatCannotServeModels(t *testing.T) {
 func TestNewIgnoresServiceNamesNoProfileTakesModelsFrom(t *testing.T) {
 	claudeOnly := fixtureAgents(t)
 	delete(claudeOnly, "pi")
-	if _, err := planner.NewForTest(okLookPath, nil, nil, claudeOnly, extraService{ollama.ServiceName, 11434}); err != nil {
+	if _, err := planner.NewForTest(okLookPath, nil, stateAssets(), claudeOnly, extraService{ollama.ServiceName, 11434}); err != nil {
 		t.Fatalf("NewForTest: %v", err)
 	}
 }
@@ -242,10 +242,10 @@ func TestNewIgnoresServiceNamesNoProfileTakesModelsFrom(t *testing.T) {
 func TestNewWithoutOllama(t *testing.T) {
 	claudeOnly := fixtureAgents(t)
 	delete(claudeOnly, "pi")
-	if _, err := planner.NewForTest(okLookPath, nil, nil, claudeOnly); err != nil {
+	if _, err := planner.NewForTest(okLookPath, nil, stateAssets(), claudeOnly); err != nil {
 		t.Errorf("claude only, no services: %v", err)
 	}
-	_, err := planner.NewForTest(okLookPath, nil, nil, fixtureAgents(t), extra)
+	_, err := planner.NewForTest(okLookPath, nil, stateAssets(), fixtureAgents(t), extra)
 	if err == nil || !strings.Contains(err.Error(), `"ollama"`) {
 		t.Errorf("err = %v, want pi's profiles refused for naming ollama", err)
 	}

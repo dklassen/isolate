@@ -43,11 +43,6 @@ type Harness struct {
 	// SkillsDir is the container-side directory the agent loads skills
 	// from, inside ConfigDir, or "" if the agent has none.
 	SkillsDir string
-	// ProjectsDir is the container-side directory, inside ConfigDir, where
-	// the agent keeps state per working directory (claude's memory and
-	// transcripts), or "" if it has none. The working directory is always
-	// /workspace, so without a per-folder mount every folder shares it.
-	ProjectsDir string
 	// InstructionsFile is the container-side path, inside ConfigDir, where the
 	// agent reads user-level instructions; a profile WithSharedInstructions
 	// gets assets/shared/AGENTS.md written there. "" if the agent has none.
@@ -312,13 +307,11 @@ func pi(profiles map[string]Profile) *Harness {
 	}
 }
 
-// claude is the claude harness running profiles.
 func claude(profiles map[string]Profile) *Harness {
 	return &Harness{
-		Name:        "claude",
-		ConfigDir:   agentHome + "/.claude",
-		SkillsDir:   agentHome + "/.claude/skills",
-		ProjectsDir: agentHome + "/.claude/projects",
+		Name:      "claude",
+		ConfigDir: agentHome + "/.claude",
+		SkillsDir: agentHome + "/.claude/skills",
 		// claude reads ~/.claude/CLAUDE.md, never ~/.claude/AGENTS.md: its
 		// AGENTS.md fallback looks only in the project's own dirs.
 		InstructionsFile: agentHome + "/.claude/CLAUDE.md",

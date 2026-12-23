@@ -49,9 +49,10 @@ func TestPlan(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	claudeProjects := container.Mount{
-		Host:   filepath.Join(dataHome, "isolate", "projects", storeKey(resolvedFolder), "claude", "default", "projects"),
-		Target: claude.ProjectsDir,
+	// claude's profiles ship no files in this fixture: its store starts empty.
+	claudeStore := container.Mount{
+		Host:   filepath.Join(dataHome, "isolate", "projects", storeKey(resolvedFolder), "claude", "default"),
+		Target: claude.ConfigDir,
 	}
 	// pi's profiles ship files (ablatedAssets), so a pi run mounts its store.
 	piStore := container.Mount{
@@ -119,7 +120,7 @@ func TestPlan(t *testing.T) {
 			}
 		},
 	}, {
-		name: "claude without profile files keeps projects per folder",
+		name: "claude without profile files gets a store all the same",
 		req: planner.RunRequest{
 			Folder: folder, Agent: "claude", Memory: "4g",
 		},
@@ -130,7 +131,7 @@ func TestPlan(t *testing.T) {
 			Net: container.Net{Network: container.DefaultNetwork()},
 			Mounts: []container.Mount{
 				{Host: resolvedFolder, Target: "/workspace"},
-				claudeProjects,
+				claudeStore,
 			},
 			Memory:  "4g",
 			Command: []string{"claude"},
