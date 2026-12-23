@@ -51,10 +51,10 @@ Each folder's agent config lives under `~/.local/share/isolate/projects/<folder-
 
 ## Profiles
 
-A profile is a preset for an agent: its models, what it may reach on the network (its [network mode](#network-modes) and host services), its instructions and its own separate config. No flag changes what a profile may reach; a different reach is a different profile (in `internal/agent/agent.go`). pi has `default` and `ablated` (a local model, offline, without isolate's instructions):
+A profile is a preset for an agent: its models, what it may reach on the network (its [network mode](#network-modes) and host services), its instructions and its own separate config. No flag changes what a profile may reach; a different reach is a different profile (in `internal/agent/agent.go`). pi has `default` (a local model with internet access) and `local` (a local model, offline, without isolate's instructions):
 
 ```bash
-dev run:profile ablated -- <folder>
+dev run:profile local -- <folder>
 ```
 
 ## Network modes
@@ -69,8 +69,8 @@ Each profile sets its mode; the run banner shows what the run reaches.
 
 | Profile          | Mode       | Host services                         |
 | ---------------- | ---------- | ------------------------------------- |
-| `pi/default`     | `services` | Ollama                                |
-| `pi/ablated`     | `services` | Ollama                                |
+| `pi/default`     | `open`     | Ollama                                |
+| `pi/local`       | `services` | Ollama                                |
 | `claude/default` | `open`     | none declared (reaches any host port) |
 
 In `services` mode anything that needs the internet fails (`go mod download`, `gh`, web search); run those with a profile in `open` mode, such as `claude/default`.
@@ -81,7 +81,7 @@ pi uses the Ollama server on the host. Each profile lists the models it may use,
 
 Models with their refusals removed ("abliterated") will follow any instruction, including ones hidden in files or web pages they read. With one:
 
-- Assume it can change everything in the folder, read every secret you pass, and reach whatever the network mode allows, including Ollama's own API. Commit or back up the folder first, and run it through `dev run:profile ablated`, which passes no secrets.
+- Assume it can change everything in the folder, read every secret you pass, and reach whatever the network mode allows, including Ollama's own API. Commit or back up the folder first, and run it through `dev run:profile local`, which passes no secrets.
 - Model files load on the host, outside isolate: prefer GGUF or safetensors over pickle weights, and never enable `trust_remote_code` for a repo you haven't reviewed.
 
 ## Development
