@@ -22,8 +22,8 @@ var wantProfiles = map[string][]string{
 		"managed/agent/APPEND_SYSTEM.md",
 	},
 	// No APPEND_SYSTEM.md, and no WithSharedInstructions in its agent's
-	// Profiles: the ablated model never sees isolate's instructions.
-	"agents/pi/profiles/ablated": {
+	// Profiles: the local model never sees isolate's instructions.
+	"agents/pi/profiles/local": {
 		"initial/agent/settings.json",
 	},
 	// No .credentials.json or .claude.json: each folder logs in once and

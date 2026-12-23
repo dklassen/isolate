@@ -97,12 +97,12 @@ commands:
 
   run:profile:
     desc: "Run isolate with one of pi's profiles (usage: dev run:profile <profile> -- <folder> [isolate flags])"
-    # No secrets file: profiles like ablated are for runs that should see
+    # No secrets file: profiles like local are for runs that should see
     # less, not more.
     depends: [system:check, bin:check]
     args:
       - name: profile
-        desc: Name of a profile in internal/agent/agent.go, e.g. ablated
+        desc: Name of a profile in internal/agent/agent.go, e.g. local
     run: exec "./$ISOLATE_BIN" run --profile "$PROFILE" "$@"
 
   agents:bump:

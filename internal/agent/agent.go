@@ -243,7 +243,7 @@ func Builtin() (Harnesses, error) {
 		// Offline but for the host's Ollama.
 		"default": {
 			WithSharedInstructions(),
-			WithNetwork(network.Services()),
+			WithNetwork(network.Open()),
 			WithServices(ollama.ServiceName),
 			WithModels(
 				Default(
@@ -255,12 +255,16 @@ func Builtin() (Harnesses, error) {
 		},
 		// A local ablated model: offline but for the host's Ollama, and it
 		// never sees isolate's instructions. Untrusted, so allowed by name.
-		"ablated": {
+		"local": {
 			WithNetwork(network.Services()),
 			WithServices(ollama.ServiceName),
-			WithModels(Default(
-				ollama.Named("qwen3-coder:30b"),
-			)),
+			WithModels(
+				Default(
+					ollama.Pinned(
+						"muse-glimmer-1.5:latest",
+						"48d59e0e5f2db7772de3d77408f35ee67da3ee92d29a181ff4fed31e64c1e156"),
+				),
+			),
 		},
 	})
 	if err != nil {
