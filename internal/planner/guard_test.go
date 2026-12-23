@@ -345,9 +345,8 @@ func realTempDir(t *testing.T) string {
 }
 
 // Every user-given path is resolved the same way, so "link/.." is taken from
-// where the link leads, as the kernel takes it, for --secrets-file and
-// --firewall-log too.
-func TestPlanResolvesSecretsFileAndFirewallLogThroughLinks(t *testing.T) {
+// where the link leads, as the kernel takes it, for --secrets-file too.
+func TestPlanResolvesSecretsFileThroughLinks(t *testing.T) {
 	_, folder := stateEnv(t)
 	root := realTempDir(t)
 	mkdir(t, filepath.Join(root, "x", "y"))
@@ -360,13 +359,9 @@ func TestPlanResolvesSecretsFileAndFirewallLogThroughLinks(t *testing.T) {
 	pl := mustPlan(t, stateAssets(), planner.RunRequest{
 		Folder:       folder,
 		SecretsFiles: []string{rawPath(root, "link", "..", "b", "secrets.env")},
-		FirewallLog:  rawPath(root, "link", "..", "b"),
 	})
 
 	if want := []string{filepath.Join(linked, "secrets.env")}; !slices.Equal(pl.Spec.EnvFiles, want) {
 		t.Errorf("env files = %v, want %v", pl.Spec.EnvFiles, want)
-	}
-	if got := filepath.Dir(pl.RunLogDir); got != linked {
-		t.Errorf("run log dir is under %s, want %s", got, linked)
 	}
 }

@@ -44,11 +44,10 @@ bin/isolate run <folder> [--agent pi|claude] [--profile <name>] [--model <model>
 | `--model`        | The model to start with, e.g. `qwen3-coder:30b`                 |
 | `--secrets-file` | `KEY=value` file passed in as environment variables; repeatable |
 | `--memory`       | VM memory limit, default `4g`                                   |
-| `--firewall-log` | Directory to keep the firewall's log of blocked connections in  |
 
 The folder must already exist. For Claude Code, run `/login` in the first session for each folder; the login is kept for that folder. `dev run:claude` passes `~/.config/isolate/secrets.env` if it exists (see [secrets.env.example](assets/env/secrets.env.example)).
 
-Each folder's agent config lives under `~/.local/share/isolate/projects/`; the run banner prints its path. Move a store rather than copying it, since copies share one login.
+Each folder's agent config lives under `~/.local/share/isolate/projects/<folder-key>/<agent>/<profile>/`; the run banner prints its path. Move a store rather than copying it, since copies share one login. Runs in the `services` network mode log the connections the firewall blocks beside the store, in `.<profile>.firewall/<run>/firewall.json`; the banner prints that path too.
 
 ## Profiles
 

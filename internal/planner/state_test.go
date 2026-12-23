@@ -535,7 +535,6 @@ func ablatedAssets() fstest.MapFS {
 func TestPlanFailingChecksCreateNoState(t *testing.T) {
 	for name, req := range map[string]planner.RunRequest{
 		"missing secrets file":     {SecretsFiles: []string{filepath.Join(t.TempDir(), "missing.env")}},
-		"missing firewall log dir": {FirewallLog: filepath.Join(t.TempDir(), "missing")},
 		"missing container binary": {},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -550,10 +549,7 @@ func TestPlanFailingChecksCreateNoState(t *testing.T) {
 				t.Fatal("Plan succeeded, want the check to fail")
 			}
 			if _, err := os.Stat(filepath.Join(dataHome, "isolate", "projects")); !errors.Is(err, iofs.ErrNotExist) {
-				t.Errorf("stores exist (err %v), want nothing created", err)
-			}
-			if _, err := os.Stat(filepath.Join(dataHome, "isolate", "firewall")); !errors.Is(err, iofs.ErrNotExist) {
-				t.Errorf("firewall log dir exists (err %v), want nothing created", err)
+				t.Errorf("stores or firewall logs exist (err %v), want nothing created", err)
 			}
 		})
 	}
@@ -606,21 +602,23 @@ func TestPlanRefusesProfileMissingFromAgentRegistry(t *testing.T) {
 	}
 }
 
-// Without --firewall-log, a run with a firewall keeps its log in isolate's
-// own data dir, beside the stores, so no entry point has to remember the flag.
-func TestPlanLogsFirewallToDataDirByDefault(t *testing.T) {
-	dataHome, folder := stateEnv(t)
+// A run with a firewall keeps its log beside its folder × agent × profile
+// store, outside the store's mount, so the agent can't rewrite it.
+func TestPlanLogsFirewallBesideTheStore(t *testing.T) {
+	_, folder := stateEnv(t)
 
 	pl := mustPlan(t, stateAssets(), planner.RunRequest{Folder: folder})
 
-	// The run log dir is resolved; t.TempDir may sit behind a symlink (macOS).
-	resolvedData, err := filepath.EvalSymlinks(dataHome)
+	store, err := filepath.EvalSymlinks(pl.StateDir)
 	if err != nil {
 		t.Fatal(err)
 	}
-	parent := filepath.Join(resolvedData, "isolate", "firewall")
+	parent := filepath.Join(filepath.Dir(store), ".default.firewall")
 	if got := filepath.Dir(pl.RunLogDir); got != parent {
 		t.Fatalf("run log dir %q is not in %q", pl.RunLogDir, parent)
+	}
+	if strings.HasPrefix(pl.RunLogDir, store+string(filepath.Separator)) {
+		t.Fatalf("run log dir %q is inside the store %q, which the agent can write", pl.RunLogDir, store)
 	}
 	info, err := os.Stat(parent)
 	if err != nil {
@@ -629,48 +627,36 @@ func TestPlanLogsFirewallToDataDirByDefault(t *testing.T) {
 	if perm := info.Mode().Perm(); perm != 0o700 {
 		t.Errorf("firewall log dir mode = %o, want 700: it sits in isolate's private data dir", perm)
 	}
-	if _, err := os.Stat(pl.RunLogDir); err != nil {
-		t.Fatalf("run log dir was not created: %v", err)
-	}
 	if !slices.Contains(pl.Spec.Mounts, container.Mount{Host: pl.RunLogDir, Target: "/var/log/isolate"}) {
 		t.Fatalf("mounts = %+v, want the run log dir at /var/log/isolate", pl.Spec.Mounts)
 	}
 }
 
-// A run with no firewall has nothing to log, so it gets no log dir unless
-// --firewall-log asks for one.
-func TestPlanWithoutFirewallLogsNothingByDefault(t *testing.T) {
+// Each folder × agent × profile keeps its own firewall logs.
+func TestPlanFirewallLogsArePerProfile(t *testing.T) {
+	_, folder := stateEnv(t)
+	def := mustPlan(t, ablatedAssets(), planner.RunRequest{Folder: folder})
+	abl := mustPlan(t, ablatedAssets(), planner.RunRequest{Folder: folder, Profile: "ablated"})
+	if filepath.Dir(def.RunLogDir) == filepath.Dir(abl.RunLogDir) {
+		t.Fatalf("default and ablated share firewall log dir %s", filepath.Dir(def.RunLogDir))
+	}
+}
+
+// A run with no firewall has nothing to log, so it gets no log dir.
+func TestPlanWithoutFirewallLogsNothing(t *testing.T) {
 	// claude's fixture profiles: default is open, host is host.
 	for _, prof := range []string{"default", "host"} {
 		t.Run(prof, func(t *testing.T) {
-			dataHome, folder := stateEnv(t)
+			_, folder := stateEnv(t)
 
 			pl := mustPlan(t, stateAssets(), planner.RunRequest{Folder: folder, Agent: "claude", Profile: prof})
 
 			if pl.RunLogDir != "" {
 				t.Errorf("RunLogDir = %q, want none", pl.RunLogDir)
 			}
-			if _, err := os.Stat(filepath.Join(dataHome, "isolate", "firewall")); !errors.Is(err, iofs.ErrNotExist) {
+			if _, err := os.Stat(filepath.Join(filepath.Dir(pl.StateDir), "."+prof+".firewall")); !errors.Is(err, iofs.ErrNotExist) {
 				t.Errorf("firewall log dir exists (err %v), want none created", err)
 			}
 		})
-	}
-}
-
-// --firewall-log still wins over the default.
-func TestPlanFirewallLogFlagOverridesDefault(t *testing.T) {
-	dataHome, folder := stateEnv(t)
-	logs, err := filepath.EvalSymlinks(t.TempDir())
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	pl := mustPlan(t, stateAssets(), planner.RunRequest{Folder: folder, FirewallLog: logs})
-
-	if got := filepath.Dir(pl.RunLogDir); got != logs {
-		t.Errorf("run log dir %q is not in --firewall-log %q", pl.RunLogDir, logs)
-	}
-	if _, err := os.Stat(filepath.Join(dataHome, "isolate", "firewall")); !errors.Is(err, iofs.ErrNotExist) {
-		t.Errorf("default firewall log dir exists (err %v), want it unused", err)
 	}
 }
