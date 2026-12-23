@@ -269,11 +269,8 @@ func (p Planner) Plan(ctx context.Context, req RunRequest) (Planned, error) {
 		return Planned{}, errNoContainerBin
 	}
 
-	stateDir, err := p.agentState(ag, prof, absTarget)
+	stateDir, err := p.agentState(ag, prof, absTarget, models)
 	if err != nil {
-		return Planned{}, err
-	}
-	if err := models.write(stateDir); err != nil {
 		return Planned{}, err
 	}
 	c.Mounts = append(c.Mounts, container.Mount{Host: stateDir, Target: ag.ConfigDir})

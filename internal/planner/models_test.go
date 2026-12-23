@@ -322,3 +322,18 @@ func TestNewRefusesNilAssets(t *testing.T) {
 		t.Fatal("New succeeded with nil assets, want an error")
 	}
 }
+
+func TestPlanCatalogWinsOverShippedModelsFile(t *testing.T) {
+	stateEnv(t)
+	assets := stateAssets()
+	assets["agents/pi/profiles/default/managed/agent/models.json"] = &fstest.MapFile{Data: []byte(`{"providers":{"any":{"models":[{"id":"anything"}]}}}`)}
+	okLookPath := func(string) (string, error) { return "/usr/bin/container", nil }
+	pl, err := newPlanner(t, okLookPath, nil, assets, fixtureAgents(t), fixtureServer()).
+		Plan(t.Context(), planner.RunRequest{Folder: t.TempDir(), Agent: "pi"})
+	if err != nil {
+		t.Fatalf("Plan: %v", err)
+	}
+	if got := storeModelIDs(t, pl); !slices.Equal(got, []string{fixtureDefault, fixtureOther}) {
+		t.Fatalf("catalog = %v, want the resolved models, not the shipped file", got)
+	}
+}

@@ -82,7 +82,7 @@ func resolveProfile(ag *agent.Harness, name string) (profile, error) {
 	return profile{name: name, Profile: settings}, nil
 }
 
-func (p Planner) agentState(ag *agent.Harness, prof profile, absTarget realpath.Path) (string, error) {
+func (p Planner) agentState(ag *agent.Harness, prof profile, absTarget realpath.Path, models runModels) (string, error) {
 	profDir := path.Join(fmt.Sprintf(profilesDirFmt, ag.Name), prof.name)
 	dir, err := storeDir(absTarget, ag.Name, prof.name)
 	if err != nil {
@@ -96,6 +96,9 @@ func (p Planner) agentState(ag *agent.Harness, prof profile, absTarget realpath.
 	}
 	if err := syncManaged(p.assets, profDir, prof.SharedInstructions(), ag, dir); err != nil {
 		return "", fmt.Errorf("agent state: managed files into %s: %w", dir, err)
+	}
+	if err := models.write(dir); err != nil {
+		return "", err
 	}
 	return dir, nil
 }
